@@ -1,0 +1,776 @@
+---
+title: "R CODE 06: Testing real datasets"
+author: "Paula Pappalardo"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  pdf_document: default
+  html_document: default
+---
+# Overview
+
+
+```{r markdown setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, eval = FALSE, warning = F,
+                      comment = "",
+                      tidy.opts = list(width.cutoff = 55),
+                      tidy = T)
+```
+
+Here we will analyze BLAST results for COI whole community marine datasets to MIDORI GB256 uniq, and we will evaluate the number of OTUS at different taxonomic levels after applying different thresholds.
+
+## Setup
+
+```{r setup}
+library(tidyverse)
+library(ggpubr)
+library(cowplot)
+library(scales)
+library(gridExtra)
+library(data.table)
+library(RColorBrewer)
+library(viridis)
+library(plotly)
+library(egg)
+
+# source functions we need
+source("06b_Testing-real-datasets_functions.R")
+source("03b_Classifying-BLAST-results_functions.R")
+
+# The palette with grey:
+cbPalette <- c("#999999", "#E69F00", "#56B4E9", "#009E73",
+               "#F0E442", "#0072B2", "#D55E00", "#CC79A7")
+display.brewer.all(colorblindFriendly = TRUE)  
+
+niceplot_MS <- theme_bw() +
+  theme(panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        axis.title.x = element_text(face = "bold", size = 12),
+        axis.title.y = element_text(face = "bold", size = 12),
+        axis.text.x = element_text(size = 10, angle= 90, hjust= 1, vjust = 0.5),
+        axis.text.y = element_text(size = 10),
+        axis.text = element_text(size = 11, color = "black"),
+        axis.title = element_text(size = 11, color = "black"),
+        legend.text = element_text(size = 12),
+        legend.title = element_text(size = 12),
+        legend.position = "right",
+        strip.background = element_blank(),
+        strip.text.x = element_text(face = "bold",size = 10),
+        strip.text.y = element_text(face = "bold",size = 10))
+```
+
+```{r data we need}
+# load files with higher taxonomy
+
+load("results/taxfiles/coi_unique_taxonomy.R")
+load("results/filteredseqs/coi_filtered_seqs_all_taxonomy.R")
+load("results/filteredseqs/coi_filtered_seqs_marine_taxonomy.R")
+
+filtered_phyla <- unique(filtered_seqs_marine_coi$phylum)
+
+taxonomy <- midori_taxonomy %>% 
+   select(fasta_names, kingdom, phylum, class, order, family, genus, species) %>% 
+  mutate(taxonomy_source = "ncbi")
+
+
+rm(midori_taxonomy)
+
+# load metrics dataset for COI
+
+load("results/taxassignment/metrics_ths_bestshared_coi.R")
+```
+
+```{r coi thresholds data}
+# optimized thresholds for marine eukaryotes - all levels
+
+th_marine <- read.csv("results/thresholds/optimized_ths_table.csv") %>% 
+  filter(marker == "COI" & method == "best-shared") %>% 
+  dplyr::select(taxa, taxlevel, best_th_1, best_th_5) 
+
+# separate thresholds by taxonomic level
+
+th_phylum <- th_marine %>% 
+  filter(taxlevel == "phylum") %>% 
+  select(-taxlevel)
+
+th_family <- th_marine %>% 
+  filter(taxlevel == "family") %>% 
+  select(-taxlevel)
+
+th_genus <- th_marine %>% 
+  filter(taxlevel == "genus") %>% 
+  select(-taxlevel)
+
+th_species <- th_marine %>% 
+  filter(taxlevel == "species") %>% 
+  select(-taxlevel)
+```
+
+## Get error rates for global datasets
+
+For each phylum and taxonomic level, we want to know the error rates at the global thresholds we are testing. The function lookupGlobalError will go into the metrics dataset, and for each taxonomic level, taxa, and global threshold, look up the percent incorrect we found in our bechmarking exercise.
+
+```{r error rates in global thresholds}
+# define phyla to collect error
+myphyla <- sort(unique(filtered_seqs_marine_coi$phylum))
+
+
+global_error_phy <- lookupGlobalError(metrics = metrics_all_bestshared_coi,
+                                      thistaxlevel = "phylum", thisth = 85)
+global_error_fam <- lookupGlobalError(metrics = metrics_all_bestshared_coi,
+                                      thistaxlevel = "family", thisth = 90)
+global_error_gen <- lookupGlobalError(metrics = metrics_all_bestshared_coi,
+                                      thistaxlevel = "genus", thisth = 95)
+global_error_sp <- lookupGlobalError(metrics = metrics_all_bestshared_coi,
+                                     thistaxlevel = "species", thisth = 98)
+```
+
+
+## BLAST results
+
+First we load the BLAST results and add higher taxonomy. The COI OTU datasets from marine communities were BLASTed against MIDORI2 GB256 UNIQ database. Then, the process for each dataset is as follows. First, we clean the BLAST output for quality (using percent coverage, alignment length, and evalue) and add higher taxonomy. Second, we use the best-shared approach to get a top hit for each unknown OTU. Third, we merge with the "optimized" thresholds and we add some columns to tell us if a match is under or over threshold for different desired error rates (1%, 5%) for the optimized and also the global thresholds. Finally, we count how many OTUS per phylum we would get under each type of threshold. We are ONLY going to keep the marine phylum, since these are the one we developed optimized thresholds for.
+
+```{r real communities data}
+# Load results and add higher taxonomy.
+
+streamcode_blast <- fread("data/blast-results/blast_results_streamcode-to-Midori.tsv",
+                         col.names = c("query_seqid", "result_seqid", "taxid",
+                                       "scinames", "evalue", "bitscore",
+                         "length", "percent_coverage", "nident", "percent_identity"))
+
+anemone_blast <- fread("data/blast-results/blast_results_anemone-to-Midori.tsv",
+                         col.names = c("query_seqid", "result_seqid", "taxid",
+                                       "scinames", "evalue", "bitscore",
+                         "length", "percent_coverage", "nident", "percent_identity")) 
+
+
+# filter blast results and pick best-shared hit
+
+streamcode_checked <- getCheckedDataset(streamcode_blast)
+anemone_checked <- getCheckedDataset(anemone_blast)
+
+
+# pick final best hit using best-shared approach and filter to only marine
+
+streamcode_final <- pickFinalBestShared(streamcode_checked) %>% 
+  filter(phylum %in% c(filtered_seqs_marine_coi$phylum)) 
+
+anemone_final <- pickFinalBestShared(anemone_checked) %>% 
+  filter(phylum %in% c(filtered_seqs_marine_coi$phylum)) 
+
+
+```
+
+## Add detection levels and count OTUs
+
+Here we will add columms to indicate if taxa were detected or not for a particular threshold, both for the optimized and for the global ones, and for each taxonomic level. Then we are going to tally how many we have in each category.
+
+```{r add detection levels and tally}
+
+#----Phylum
+
+streamcode_phy<- addDetectionLabels(streamcode_final,
+                                    th_df = th_phylum, global_th = 85) %>%
+  filter(!is.na(phylum)) %>%
+  tallyPhylum(.) %>% 
+  mutate(dataset = "streamcode")
+
+anemone_phy <- addDetectionLabels(anemone_final,
+                                  th_df = th_phylum, global_th = 85) %>% 
+  filter(!is.na(phylum)) %>% 
+  tallyPhylum(.) %>% 
+  mutate(dataset = "anemone")
+
+#----Family
+
+streamcode_fam<- addDetectionLabels(streamcode_final,
+                                    th_df = th_family, global_th = 90) %>% 
+  filter(!is.na(family)) %>% 
+  tallyOther(., taxlevel = "family") %>% 
+  mutate(dataset = "streamcode")
+
+anemone_fam <- addDetectionLabels(anemone_final,
+                                  th_df = th_family, global_th = 90) %>% 
+  filter(!is.na(family)) %>% 
+  tallyOther(., taxlevel = "family") %>% 
+  mutate(dataset = "anemone")
+ 
+#----Genus
+
+streamcode_genus <- addDetectionLabels(streamcode_final,
+                                       th_df = th_genus, global_th = 95) %>% 
+  filter(!is.na(genus)) %>% 
+  tallyOther(., taxlevel = "genus") %>% 
+  mutate(dataset = "streamcode")
+
+anemone_genus <- addDetectionLabels(anemone_final,
+                                    th_df = th_genus, global_th = 95) %>% 
+  filter(!is.na(genus)) %>% 
+  tallyOther(., taxlevel = "genus") %>% 
+  mutate(dataset = "anemone")
+
+#----Species
+
+streamcode_species<- addDetectionLabels(streamcode_final,
+                                        th_df = th_species, global_th = 98) %>%
+  filter(!is.na(species)) %>% 
+  tallyOther(., taxlevel = "species") %>% 
+  mutate(dataset = "streamcode")
+
+anemone_species <- addDetectionLabels(anemone_final,
+                                      th_df = th_species, global_th = 98) %>%
+  filter(!is.na(species)) %>% 
+  tallyOther(., taxlevel = "species") %>% 
+  mutate(dataset = "anemone")
+
+```
+
+## Plots for 5% error
+
+### Phylum
+
+```{r phylum dataset wide with error, fig.width= 10, fig.height=4}
+toplot_wide_phylum <-  bind_rows(streamcode_phy, anemone_phy) %>% 
+  filter(variable != "optimized_1") %>% 
+  filter(!is.na(value)) %>% 
+  pivot_wider(names_from = "variable", values_from = "n", values_fill = 0) %>% 
+  left_join(global_error_phy) %>%  
+  filter(value == "detected")
+
+phylum_error <- toplot_wide_phylum  %>% 
+    ggplot(., aes(x = global, y = optimized_5, fill = global_error)) +
+    #geom_point(size = 4,  shape = 21, color = "black", alpha = 0.5) +
+    geom_jitter(width = 0.05, height = 0.05, size = 4,
+                shape = 21, color = "black", alpha = 0.6) +
+    niceplot_MS +
+    xlab("Global") +
+    ylab("Optimized to 5% error") +
+    ggtitle("Number of OTUS identified to Phylum") +
+    geom_abline(slope = 1, linetype = "dashed") +
+    facet_grid(~dataset) +
+    scale_y_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_phylum$optimized_5,
+                                           toplot_wide_phylum$global)))) +
+    scale_x_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_phylum$optimized_5,
+                                           toplot_wide_phylum$global)))) +
+    theme(axis.text.x = element_text(size = 10, angle= 90, hjust= 1, vjust = 0.5)) +
+    scale_fill_viridis(name = "Error", option = "magma",
+                       rescaler = function(x, to = c(0, 1), from = NULL) {
+    ifelse(x < 1, 
+           scales::rescale(x,
+                           to = to,
+                           from = c(min(x, na.rm = TRUE), 1)), 1)})
+
+
+```
+
+We can create an alternative bar plot for the supplement that will allow us to see the phyla where the optimized threshold have the larger impact in increasing the number of OTUs (e.g., Arthropoda). Or you could notice phyla that are only detected with optimized thresholds in some datasets (e.g., Brachiopoda). 
+
+
+```{r detection plot by phylum - figure S8, fig.height = 10, fig.width = 12}
+# bar plot with detection per phylum
+phylum_detection <- bind_rows(streamcode_phy, anemone_phy) %>% 
+  #filter(variable != "optimized_1") %>% 
+  filter(!is.na(value)) %>% 
+  mutate(n = ifelse(n == 1, 1.1, n)) %>% 
+  ggplot(., aes(y = n,
+                x = phylum,
+                fill = variable)) +
+  geom_col(position = position_dodge2(width = 0.9, preserve = "single")) +
+  niceplot_MS +
+  xlab("Phylum") +
+  ylab("Number of OTUs") +
+  facet_grid(value ~ dataset) +
+  coord_flip() +
+  scale_y_log10() +
+  scale_fill_manual(name = "Threshold",
+                    values = c( "#E69F00", "#009E73","#D55E00", "#0072B2" )) +
+  theme(axis.text.y = element_text(size = 8,  hjust= 1),
+        legend.position = "right",
+        legend.title = element_blank()) +
+  guides(fill = guide_legend(reverse=TRUE)) +
+  theme(strip.background = element_blank(),
+  strip.text.x = element_text(face = "bold",size = 10),
+  strip.text.y = element_text(face = "bold",size = 10))
+
+save(phylum_detection, file = "figures/Figure_S8.R")
+```
+
+### Family 
+
+For family we are using 90% for the global threshold, and we are only using the phyla from the filtered sequences.
+
+
+```{r family dataset wide with error, fig.width= 10, fig.height=4}
+toplot_wide_family <- bind_rows(streamcode_fam, anemone_fam) %>% 
+  filter(variable != "optimized_1") %>% 
+  filter(!is.na(value)) %>% 
+  pivot_wider(names_from = "variable", values_from = "n", values_fill = 0) %>% 
+  left_join(global_error_fam) %>%  
+  filter(value == "detected")
+
+family_error <- toplot_wide_family  %>% 
+    ggplot(., aes(x = global, y = optimized_5, fill = global_error, text = paste0(
+    "phylum: ", phylum))) +
+    geom_jitter(width = 0.05, height = 0.05, alpha = 0.6,
+               size = 4,  shape = 21, color = "black") +
+    niceplot_MS +
+    xlab("Global") +
+    ylab("Optimized to 5% error") +
+    ggtitle("Number of OTUS identified to Family") +
+    geom_abline(slope = 1, linetype = "dashed") +
+    facet_grid(~dataset) +
+    scale_y_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_family$optimized_5,
+                                           toplot_wide_family$global)))) +
+    scale_x_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_family$optimized_5,
+                                           toplot_wide_family$global)))) +
+  scale_fill_viridis(name = "Error", option = "magma",
+                   rescaler = function(x, to = c(0, 1), from = NULL) {
+         ifelse(x < 1, 0,
+                scales::rescale(x,
+                                to = to,
+                                from = c(1, max(x, na.rm = TRUE))))
+                     })
+
+# to check plot interactively and inspect taxa names
+ggplotly(family_error, tooltip = "all")
+
+```
+
+
+### Genus 
+
+For genus we are using 95% for the global threshold
+
+```{r genus dataset wide with error , fig.width= 10, fig.height=4}
+toplot_wide_genus <-  bind_rows(streamcode_genus, anemone_genus) %>% 
+  filter(variable != "optimized_1") %>% 
+  filter(!is.na(value)) %>% 
+  pivot_wider(names_from = "variable", values_from = "n", values_fill = 0) %>% 
+  left_join(global_error_gen) %>%  
+  filter(value == "detected")
+
+genus_error <- toplot_wide_genus  %>% 
+    ggplot(., aes(x = global, y = optimized_5, fill = global_error, text = paste0(
+    "phylum: ", phylum))) +
+    geom_jitter(width = 0.05, height = 0.05, alpha = 0.6,
+                size = 4,  shape = 21, color = "black") +
+    niceplot_MS +
+    xlab("Global") +
+    ylab("Optimized to 5% error") +
+    ggtitle("Number of OTUS identified to Genus") +
+    geom_abline(slope = 1, linetype = "dashed") +
+    facet_grid(~dataset) +
+    scale_y_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_genus$optimized_5,
+                                           toplot_wide_genus$global)))) +
+    scale_x_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_genus$optimized_5,
+                                           toplot_wide_genus$global)))) +
+     scale_fill_viridis(name = "Error", option = "magma",
+                        rescaler = function(x, to = c(0, 1), from = NULL) {
+         ifelse(x < 1, 0,
+                scales::rescale(x,
+                                to = to,
+                                from = c(1, max(x, na.rm = TRUE))))})
+
+# to check plot interactively and inspect taxa names
+ggplotly(genus_error, tooltip = "all")
+
+```
+
+
+### Species
+
+For species we are using 95% for the global threshold
+
+```{r species dataset wide with error}
+toplot_wide_species <-   bind_rows(streamcode_species, anemone_species) %>% 
+  filter(variable != "optimized_1") %>% 
+  filter(!is.na(value)) %>% 
+  pivot_wider(names_from = "variable", values_from = "n", values_fill = 0) %>% 
+  left_join(global_error_sp) %>%  
+  filter(value == "detected")
+
+species_error <- toplot_wide_species  %>% 
+    ggplot(., aes(x = global, y = optimized_5, fill = global_error,text = paste0(
+    "phylum: ", phylum))) +
+    geom_jitter(width = 0.05, height = 0.05, alpha = 0.6,
+                size = 4,  shape = 21, color = "black") +
+    niceplot_MS +
+    xlab("Global") +
+    ylab("Optimized to 5% error") +
+    geom_abline(slope = 1, linetype = "dashed") +
+    facet_grid(~dataset) +
+    scale_y_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_species$optimized_5,
+                                           toplot_wide_species$global)))) +
+    scale_x_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_species$optimized_5,
+                                           toplot_wide_species$global)))) +
+     scale_fill_viridis(name = "Error", option = "magma",
+                        rescaler = function(x, to = c(0, 1), from = NULL) {
+         ifelse(x < 1, 0,
+                scales::rescale(x,
+                                to = to,
+                                from = c(1, max(x, na.rm = TRUE))))})
+
+# to check plot interactively and inspect taxa names
+ggplotly(species_error, tooltip = "all")
+```
+
+
+## Figure 4
+
+```{r each as a panel - to highlight global error scales, fig.height = 12, fig.width = 9}
+phylum_error_ed <- phylum_error +
+  ylab("Optimized") +
+  ggtitle("A. OTUs identified to Phylum") +
+  facet_grid(dataset~.) +
+  theme(legend.position="bottom") +
+  theme(strip.text.y = element_blank())
+
+family_error_ed <- family_error +
+  theme(axis.title.y = element_blank()) +
+  ylab("Optimized") +
+  ggtitle("B. OTUs identified to Family") +
+  facet_grid(dataset~.)  +
+  theme(legend.position="bottom") +
+  theme(strip.text.y = element_blank())
+
+genus_error_ed <- genus_error +
+  theme(axis.title.y = element_blank()) +
+  ylab("Optimized") +
+  ggtitle("C. OTUs identified to Genus") +
+  facet_grid(dataset~.)  +
+  theme(legend.position="bottom") +
+  theme(strip.text.y = element_blank())
+
+species_error_ed <- species_error +
+  theme(axis.title.y = element_blank()) +
+  ylab("Optimized") +
+  ggtitle("D. OTUs identified to Species") +
+  facet_grid(dataset~.)  +
+  theme(legend.position="bottom")
+
+fig_4 <- plot_grid(phylum_error_ed, family_error_ed,
+                   genus_error_ed, species_error_ed, ncol = 4)
+
+
+ggsave("figures/Figure_4_five-percent.pdf", fig_4, width = 12, height = 7,  dpi = 300)
+```
+
+## Plots for 1% error
+
+
+```{r phylum 1 percent, fig.width= 10, fig.height=4}
+toplot_wide_phylum <-  bind_rows(streamcode_phy, anemone_phy) %>% 
+  filter(variable != "optimized_5") %>% 
+  filter(!is.na(value)) %>% 
+  pivot_wider(names_from = "variable", values_from = "n", values_fill = 0) %>% 
+  left_join(global_error_phy) %>%  
+  filter(value == "detected")
+
+phylum_error <- toplot_wide_phylum  %>% 
+    ggplot(., aes(x = global, y = optimized_1, fill = global_error)) +
+    geom_jitter(width = 0.05, height = 0.05, size = 4,
+                shape = 21, color = "black", alpha = 0.6) +
+    niceplot_MS +
+    xlab("Global") +
+    ylab("Optimized to 1% error") +
+    ggtitle("Number of OTUS identified to Phylum") +
+    geom_abline(slope = 1, linetype = "dashed") +
+    facet_grid(~dataset) +
+    scale_y_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_phylum$optimized_5,
+                                           toplot_wide_phylum$global)))) +
+    scale_x_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_phylum$optimized_5,
+                                           toplot_wide_phylum$global)))) +
+    theme(axis.text.x = element_text(size = 10, angle= 90, hjust= 1, vjust = 0.5)) +
+scale_fill_viridis(name = "Error", option = "magma",
+                        rescaler = function(x, to = c(0, 1), from = NULL) {
+         ifelse(x < 1, 0,
+                scales::rescale(x,
+                                to = to,
+                                from = c(1, max(x, na.rm = TRUE))))})
+```
+
+```{r family 1 percent, fig.width= 10, fig.height=4}
+toplot_wide_family <- bind_rows(streamcode_fam, anemone_fam) %>% 
+  filter(variable != "optimized_5") %>% 
+  filter(!is.na(value)) %>% 
+  pivot_wider(names_from = "variable", values_from = "n", values_fill = 0) %>% 
+  left_join(global_error_fam) %>%  
+  filter(value == "detected")
+
+family_error <- toplot_wide_family  %>% 
+    ggplot(., aes(x = global, y = optimized_1, fill = global_error, text = paste0(
+    "phylum: ", phylum))) +
+   geom_jitter(width = 0.05, height = 0.05, alpha = 0.6,
+               size = 4,  shape = 21, color = "black") +
+    niceplot_MS +
+    xlab("Global") +
+    ylab("Optimized to 1% error") +
+    ggtitle("Number of OTUS identified to Family") +
+    geom_abline(slope = 1, linetype = "dashed") +
+    facet_grid(~dataset) +
+    scale_y_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_family$optimized_5,
+                                           toplot_wide_family$global)))) +
+    scale_x_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_family$optimized_5,
+                                           toplot_wide_family$global)))) +
+scale_fill_viridis(name = "Error", option = "magma",
+                        rescaler = function(x, to = c(0, 1), from = NULL) {
+         ifelse(x < 1, 0,
+                scales::rescale(x,
+                                to = to,
+                                from = c(1, max(x, na.rm = TRUE))))})
+
+# to check plot interactively and inspect taxa names
+ggplotly(family_error, tooltip = "all")
+
+```
+
+```{r genus 1 percent, fig.width= 10, fig.height=4}
+toplot_wide_genus <-  bind_rows(streamcode_genus, anemone_genus) %>% 
+  filter(variable != "optimized_5") %>% 
+  filter(!is.na(value)) %>% 
+  pivot_wider(names_from = "variable", values_from = "n", values_fill = 0) %>% 
+  left_join(global_error_gen) %>%  
+  filter(value == "detected")
+
+genus_error <- toplot_wide_genus  %>% 
+    ggplot(., aes(x = global, y = optimized_1, fill = global_error, text = paste0(
+    "phylum: ", phylum))) +
+    geom_jitter(width = 0.05, height = 0.05, alpha = 0.6,
+                size = 4,  shape = 21, color = "black") +
+    niceplot_MS +
+    xlab("Global") +
+    ylab("Optimized to 1% error") +
+    ggtitle("Number of OTUS identified to Genus") +
+    geom_abline(slope = 1, linetype = "dashed") +
+    facet_grid(~dataset) +
+    scale_y_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_genus$optimized_5,
+                                           toplot_wide_genus$global)))) +
+    scale_x_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_genus$optimized_5,
+                                           toplot_wide_genus$global)))) +
+scale_fill_viridis(name = "Error", option = "magma",
+                        rescaler = function(x, to = c(0, 1), from = NULL) {
+         ifelse(x < 1, 0,
+                scales::rescale(x,
+                                to = to,
+                                from = c(1, max(x, na.rm = TRUE))))})
+
+# to check plot interactively and inspect taxa names
+ggplotly(genus_error, tooltip = "all")
+
+```
+
+```{r species 1 percent, fig.width= 10, fig.height=4}
+toplot_wide_species <-   bind_rows(streamcode_species, anemone_species) %>% 
+  filter(variable != "optimized_5") %>% 
+  filter(!is.na(value)) %>% 
+  pivot_wider(names_from = "variable", values_from = "n", values_fill = 0) %>% 
+  left_join(global_error_sp) %>%  
+  filter(value == "detected")
+
+species_error <- toplot_wide_species  %>% 
+    ggplot(., aes(x = global, y = optimized_1, fill = global_error,text = paste0(
+    "phylum: ", phylum))) +
+    geom_jitter(width = 0.05, height = 0.05, alpha = 0.6,
+                size = 4,  shape = 21, color = "black") +
+    niceplot_MS +
+    xlab("Global") +
+    ylab("Optimized to 1% error") +
+    geom_abline(slope = 1, linetype = "dashed") +
+    facet_grid(~dataset) +
+    scale_y_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_species$optimized_5,
+                                           toplot_wide_species$global)))) +
+    scale_x_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_species$optimized_5,
+                                           toplot_wide_species$global)))) +
+scale_fill_viridis(name = "Error", option = "magma",
+                        rescaler = function(x, to = c(0, 1), from = NULL) {
+         ifelse(x < 1, 0,
+                scales::rescale(x,
+                                to = to,
+                                from = c(1, max(x, na.rm = TRUE))))})
+# to check plot interactively and inspect taxa names
+ggplotly(species_error, tooltip = "all")
+```
+
+## Plots for 5% error for the UNDETECTED ones
+
+
+```{r phylum 1 percent undetected, fig.width= 10, fig.height=4}
+toplot_wide_phylum <-  bind_rows(streamcode_phy, anemone_phy) %>% 
+  filter(variable != "optimized_5") %>% 
+  filter(!is.na(value)) %>% 
+  pivot_wider(names_from = "variable", values_from = "n", values_fill = 0) %>% 
+  left_join(global_error_phy) %>%  
+  filter(value == "undetected")
+
+phylum_error <- toplot_wide_phylum  %>% 
+    ggplot(., aes(x = global, y = optimized_1, fill = global_error)) +
+    geom_jitter(width = 0.05, height = 0.05, size = 4,
+                shape = 21, color = "black", alpha = 0.6) +
+    niceplot_MS +
+    xlab("Global") +
+    ylab("Optimized to 1% error") +
+    ggtitle("Number of OTUS identified to Phylum") +
+    geom_abline(slope = 1, linetype = "dashed") +
+    facet_grid(~dataset) +
+    scale_y_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_phylum$optimized_5,
+                                           toplot_wide_phylum$global)))) +
+    scale_x_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_phylum$optimized_5,
+                                           toplot_wide_phylum$global)))) +
+    theme(axis.text.x = element_text(size = 10, angle= 90, hjust= 1, vjust = 0.5)) +
+scale_fill_viridis(name = "Error", option = "magma",
+                        rescaler = function(x, to = c(0, 1), from = NULL) {
+         ifelse(x < 1, 0,
+                scales::rescale(x,
+                                to = to,
+                                from = c(1, max(x, na.rm = TRUE))))})
+```
+
+```{r family 1 percent undetected, fig.width= 10, fig.height=4}
+toplot_wide_family <- bind_rows(streamcode_fam, anemone_fam) %>% 
+  filter(variable != "optimized_5") %>% 
+  filter(!is.na(value)) %>% 
+  pivot_wider(names_from = "variable", values_from = "n", values_fill = 0) %>% 
+  left_join(global_error_fam) %>%  
+  filter(value == "undetected")
+
+family_error <- toplot_wide_family  %>% 
+    ggplot(., aes(x = global, y = optimized_1, fill = global_error, text = paste0(
+    "phylum: ", phylum))) +
+   geom_jitter(width = 0.05, height = 0.05, alpha = 0.6,
+               size = 4,  shape = 21, color = "black") +
+    niceplot_MS +
+    xlab("Global") +
+    ylab("Optimized to 1% error") +
+    ggtitle("Number of OTUS identified to Family") +
+    geom_abline(slope = 1, linetype = "dashed") +
+    facet_grid(~dataset) +
+    scale_y_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_family$optimized_5,
+                                           toplot_wide_family$global)))) +
+    scale_x_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_family$optimized_5,
+                                           toplot_wide_family$global)))) +
+scale_fill_viridis(name = "Error", option = "magma",
+                        rescaler = function(x, to = c(0, 1), from = NULL) {
+         ifelse(x < 1, 0,
+                scales::rescale(x,
+                                to = to,
+                                from = c(1, max(x, na.rm = TRUE))))})
+# to check plot interactively and inspect taxa names
+ggplotly(family_error, tooltip = "all")
+
+```
+
+```{r genus 1 percent undetected, fig.width= 10, fig.height=4}
+toplot_wide_genus <-  bind_rows(streamcode_genus, anemone_genus) %>% 
+  filter(variable != "optimized_5") %>% 
+  filter(!is.na(value)) %>% 
+  pivot_wider(names_from = "variable", values_from = "n", values_fill = 0) %>% 
+  left_join(global_error_gen) %>%  
+  filter(value == "undetected")
+
+genus_error <- toplot_wide_genus  %>% 
+    ggplot(., aes(x = global, y = optimized_1, fill = global_error, text = paste0(
+    "phylum: ", phylum))) +
+    geom_jitter(width = 0.05, height = 0.05, alpha = 0.6,
+                size = 4,  shape = 21, color = "black") +
+    niceplot_MS +
+    xlab("Global") +
+    ylab("Optimized to 1% error") +
+    ggtitle("Number of OTUS identified to Genus") +
+    geom_abline(slope = 1, linetype = "dashed") +
+    facet_grid(~dataset) +
+    scale_y_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_genus$optimized_5,
+                                           toplot_wide_genus$global)))) +
+    scale_x_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_genus$optimized_5,
+                                           toplot_wide_genus$global)))) +
+scale_fill_viridis(name = "Error", option = "magma",
+                        rescaler = function(x, to = c(0, 1), from = NULL) {
+         ifelse(x < 1, 0,
+                scales::rescale(x,
+                                to = to,
+                                from = c(1, max(x, na.rm = TRUE))))})
+
+# to check plot interactively and inspect taxa names
+ggplotly(genus_error, tooltip = "all")
+
+```
+
+
+```{r species 1 percent undetected, fig.width= 10, fig.height=4}
+toplot_wide_species <-   bind_rows(streamcode_species, anemone_species) %>% 
+  filter(variable != "optimized_5") %>% 
+  filter(!is.na(value)) %>% 
+  pivot_wider(names_from = "variable", values_from = "n", values_fill = 0) %>% 
+  left_join(global_error_sp) %>%  
+  filter(value == "undetected")
+
+species_error <- toplot_wide_species  %>% 
+    ggplot(., aes(x = global, y = optimized_1, fill = global_error,text = paste0(
+    "phylum: ", phylum))) +
+    geom_jitter(width = 0.05, height = 0.05, alpha = 0.6,
+                size = 4,  shape = 21, color = "black") +
+    niceplot_MS +
+    xlab("Global") +
+    ylab("Optimized to 1% error") +
+    geom_abline(slope = 1, linetype = "dashed") +
+    facet_grid(~dataset) +
+    scale_y_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_species$optimized_5,
+                                           toplot_wide_species$global)))) +
+    scale_x_continuous(trans=scales::pseudo_log_trans(base = 10),
+                       limits = c(0, max(c(toplot_wide_species$optimized_5,
+                                           toplot_wide_species$global)))) +
+     scale_fill_viridis(name = "Error", option = "magma",
+                        rescaler = function(x, to = c(0, 1), from = NULL) {
+         ifelse(x < 1, 0,
+                scales::rescale(x,
+                                to = to,
+                                from = c(1, max(x, na.rm = TRUE))))})
+
+# to check plot interactively and inspect taxa names
+ggplotly(species_error, tooltip = "all")
+```
+
+
+```{r remove all things not in use}
+rm(list = ls()[startsWith(ls(), "fig")])
+rm(list = ls()[startsWith(ls(), "anemone")])
+rm(list = ls()[startsWith(ls(), "global")])
+rm(list = ls()[startsWith(ls(), "family")])
+rm(list = ls()[startsWith(ls(), "genus")])
+rm(list = ls()[startsWith(ls(), "species")])
+rm(list = ls()[startsWith(ls(), "filtered")])
+rm(list = ls()[startsWith(ls(), "niceplot")])
+rm(list = ls()[startsWith(ls(), "streamcode")])
+rm(list = ls()[startsWith(ls(), "phylum")])
+rm(list = ls()[startsWith(ls(), "th")])
+rm(list = ls()[startsWith(ls(), "toplot")])
+rm(list = ls()[startsWith(ls(), "add")])
+rm(list = ls()[startsWith(ls(), "assign_unique")])
+rm(list = ls()[startsWith(ls(), "countThings")])
+rm(list = ls()[startsWith(ls(), "makePlot")])
+rm(list = ls()[startsWith(ls(), "getC")])
+rm(cbPalette, filterBlastResults, getOutcome, lookupGlobalError, metrics_all_bestshared_coi, myphyla, pickFinalBestShared, tagIdenticalHits, tallyOther, tallyPhylum, taxonomy)
+```
+
+

@@ -1,0 +1,479 @@
+---
+title: "R CODE 05: Finding and summarizing taxon-specific optimized thresholds"
+author: "Paula Pappalardo"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output: pdf_document
+---
+
+# Overview
+
+```{r markdown setup}
+library(knitr)
+
+# tidy options
+
+knitr::opts_chunk$set(echo = T, eval= F, warning = F, message = F, comment = "",
+                      tidy.opts = list(width.cutoff = 55), tidy = TRUE)
+```
+
+This file will used the __filtered__ classified BLAST results tables to find the confidence thresholds for different taxonomic levels and taxonomic groups at different desired error labels. It only includes marine animals.
+
+```{r setup}
+# tidy options
+
+knitr::opts_chunk$set(echo = T, eval = F, warning = F, message = F, comment = "")
+
+# libraries we need
+library(tidyverse)
+library(flextable)
+library(reshape2)
+library(officer)
+library(cowplot)
+library(ggdark)
+
+# source functions we need
+
+source("05b_Finding-optimized-thresholds_functions.R")
+```
+
+Below we define the thresholds and some useful objects we need.
+
+```{r things we need}
+# define thresholds
+
+myths <- c(60:100)
+
+# taxonomic levels
+
+alltaxlevels = c("phylum", "class", "order", "family", "genus", "species")
+
+# The palette with grey:
+cbPalette <- c("#999999", "#E69F00", "#56B4E9", "#009E73",
+               "#F0E442", "#0072B2", "#D55E00", "#CC79A7")
+
+# nice plot formats
+
+niceplot <- theme_bw() +
+  theme(panel.grid.major = element_blank(),
+  panel.grid.minor = element_blank(),
+  axis.title.x = element_text(face = "bold", size = 14,
+  margin = margin(t = 20, r = 0, b = 0, l = 0)),
+  axis.title.y = element_text(face = "bold", size = 14,
+  margin = margin(t = 0, r = 20, b = 0, l = 0)),
+  axis.text.x = element_text(size = 11),#angle=90 if rotation is needed
+  axis.text.y = element_text(size = 11),
+  legend.text = element_text(size = 12),
+  legend.title = element_text(size = 12),
+  strip.text.x = element_text(face = "bold",size = 12),
+  strip.text.y = element_text(face = "bold",size = 12),
+  legend.position = "right",
+  #panel.border = element_blank(),
+  axis.line = element_line(colour = "black"))
+
+# nice format for plots in manuscript
+niceplot_MS <- theme_bw() +
+  theme(panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        axis.title.x = element_text(face = "bold", size = 12),
+        #margin = margin(t = 20, r = 0, b = 0, l = 0)),
+        axis.title.y = element_text(face = "bold", size = 12),
+        #margin = margin(t = 0, r = 20, b = 0, l = 0)),
+        axis.text.x = element_text(size = 10, angle= 90, hjust= 1),
+        axis.text.y = element_text(size = 10),
+        axis.text = element_text(size = 11, color = "black"),
+        axis.title = element_text(size = 11, color = "black"),
+        legend.text = element_text(size = 12),
+        legend.title = element_text(size = 12),
+        legend.position = "right")
+
+```
+
+
+```{r load clasified files and tax tables}
+# classified tables
+# lrRNA
+load("results/taxassignment/classified_best_hit_lrRNA.R")
+load("results/taxassignment/classified_best_shared_lrRNA.R")
+# COI
+load("results/taxassignment/classified_best_hit_COI.R")
+load("results/taxassignment/classified_best_shared_COI.R")
+
+# taxtables
+
+uniqtaxtable_coi <- read.csv("results/taxfiles/taxtable_coi_unique.csv")
+uniqtaxtable_lrRNA <- read.csv("results/taxfiles/taxtable_lrRNA_unique.csv")
+
+# filtered test sequences
+load("results/filteredseqs/lrRNA_filtered_seqs_marine_taxonomy.R")
+load("results/filteredseqs/coi_filtered_seqs_marine_taxonomy.R")
+
+```
+
+# Optimized thresholds
+
+To obtain optimized thresholds for marine eukaryotes, at five predefined error rates (0%, 1%, 5%, 10% and 20%) and 6 taxonomic levels, we will only include phyla with at least 10 sequences. 
+
+## Metrics by threshold
+
+We first use the function getMetricsByThreshold() to calculate the overall outcome of taxonomic assignment at all the levels of percent identity from 60 to 100%.
+
+```{r - create metrics dataframes}
+#---- 16S
+# create metrics dataframe - best hit approach
+metrics_all_besthit_16s <- classified_best_hit_lrRNA %>%
+  filter(query_seqid %in% filtered_seqs_marine_16s$fasta_names) %>% 
+  getMetricsByThreshold(., myths = myths, alltaxlevels = alltaxlevels) %>% 
+  mutate(marker = "16S", method = "best-hit")
+
+# create metrics dataframe - best hit approach
+metrics_all_bestshared_16s <- classified_best_shared_lrRNA %>%
+  filter(query_seqid %in% filtered_seqs_marine_16s$fasta_names) %>% 
+  getMetricsByThreshold(., myths = myths, alltaxlevels = alltaxlevels) %>% 
+  mutate(marker = "16S", method = "best-shared")
+
+# save files
+save(metrics_all_besthit_16s, file = "results/taxassignment/metrics_ths_besthit_16s.R")
+save(metrics_all_bestshared_16s, file = "results/taxassignment/metrics_ths_bestshared_16s.R")
+
+#---- COI
+# create metrics dataframe - best hit approach
+metrics_all_besthit_coi <- classified_best_hit_coi %>%
+  filter(query_seqid %in% filtered_seqs_marine_coi$fasta_names) %>% 
+  getMetricsByThreshold(.,myths = myths, alltaxlevels = alltaxlevels) %>% 
+  mutate(marker = "COI", method = "best-hit")
+
+# create metrics dataframe - best hit approach
+metrics_all_bestshared_coi <- classified_best_shared_coi %>%
+  filter(query_seqid %in% filtered_seqs_marine_coi$fasta_names) %>% 
+  getMetricsByThreshold(.,myths = myths, alltaxlevels = alltaxlevels) %>% 
+  mutate(marker = "COI", method = "best-shared")
+
+# save files
+save(metrics_all_besthit_coi, file = "results/taxassignment/metrics_ths_besthit_coi.R")
+save(metrics_all_bestshared_coi, file = "results/taxassignment/metrics_ths_bestshared_coi.R")
+```
+
+```{r load metrics if needed}
+# load metrics (if done already)
+load("results/taxassignment/metrics_ths_besthit_16s.R")
+load("results/taxassignment/metrics_ths_bestshared_16s.R")
+load("results/taxassignment/metrics_ths_besthit_coi.R")
+load("results/taxassignment/metrics_ths_bestshared_coi.R")
+```
+
+
+## Tables to summarize best thresholds by phylum
+
+```{r - create threshold tables to phylum}
+th_table <- metrics_all_besthit_16s %>% 
+  bind_rows(metrics_all_besthit_coi,
+            metrics_all_bestshared_16s,
+            metrics_all_bestshared_coi) %>% 
+  getThsDataframe()
+
+write.csv(th_table, "results/thresholds/optimized_ths_table.csv", row.names = F)
+#th_table <- read.csv("results/thresholds/optimized_ths_table.csv")
+```
+
+```{r Table 2 - optimized thresholds for phylum}
+# taxtables
+
+uniqtaxtable_coi <- read.csv("results/taxfiles/taxtable_coi_unique.csv") %>%
+  dplyr::select(phylum, n_seqs) %>%
+  dplyr::rename(n_seqs_COI = n_seqs, taxa = phylum)
+
+uniqtaxtable_lrRNA <- read.csv("results/taxfiles/taxtable_lrRNA_unique.csv") %>%
+  dplyr::select(phylum, n_seqs) %>%
+  dplyr::rename(n_seqs_16S = n_seqs, taxa = phylum)
+
+# prepare Table 2
+table_2 <- th_table %>%
+  filter(taxlevel == "phylum" & method == "best-shared") %>% 
+  select(-taxlevel, -method) %>% 
+  arrange(taxa, marker) %>% 
+  left_join(uniqtaxtable_coi) %>% 
+  left_join(uniqtaxtable_lrRNA)
+
+write.csv(table_2, "tables/Table_2.csv", row.names = F)
+#save_as_docx(flextable(table_2), path = "tables/table_2.docx")
+```
+
+```{r Table 2 - new table}
+std_border <- fp_border(color = "black", width = 1)
+
+table_2_new <- th_table %>%
+  filter(taxlevel == "phylum" & method == "best-shared") %>% 
+  select(-taxlevel, -method) %>% 
+ mutate_if(is.numeric, as.character) %>% 
+  mutate(best_th_0 = case_when(taxa == "Arthropoda" & marker == "16S" ~ "none",
+                               taxa %in% c("Bryozoa", "Porifera", "Echinodermata", "Mollusca") &
+                                 marker == "COI" ~ "none",
+                               T ~ best_th_0),
+         best_th_1 = ifelse(taxa == "Bryozoa" & marker == "COI", "none", best_th_1)) %>% 
+  #left_join(uniqtaxtable_coi) %>% 
+  #left_join(uniqtaxtable_lrRNA) %>% 
+  #select(-n_seqs_COI, -n_seqs_16S) %>% 
+  pivot_longer(!c(taxa, marker), names_to = 
+                 "error", values_to = "threshold") %>% 
+  pivot_wider(., names_from = "taxa", values_from = "threshold") %>% 
+  mutate(error = case_when(error == "best_th_0" ~ "0%",
+                           error == "best_th_1" ~ "1%",
+                           error == "best_th_5" ~ "5%",
+                           error == "best_th_10" ~ "10%",
+                           error == "best_th_20" ~ "20%"))
+
+table_2_updated <- table_2_new %>% 
+  mutate_at(vars(3:28), ~ifelse(is.na(.), "-", .)) %>% 
+  mutate_at(vars(3:28), ~replace(., . == "none", "")) %>% 
+qflextable(.) %>% 
+  merge_v(., j = c("marker")) %>%  
+  valign(j = 1:2, valign = 'top') %>% 
+  width(., width = 1) %>%
+  flextable::rotate(., j = 3:28, align = "bottom", rotation = "btlr",
+                    part = "header") %>% 
+  fit_to_width(., max_width = 8) %>%
+  border_inner_h(.,border = std_border) %>% 
+  hline_bottom(., part = "all", border = std_border) %>% 
+  hline_top(border = fp_border_default(width = 0),  part = "header")
+
+save_as_docx(table_2_updated, path = "tables/Table_2_ths-by-phylum.docx")
+```
+
+
+## Tables to summarize thresholds for all tax levels
+
+Here we will select some phylum (the same we are using for plotting) and put all the others in the supplementary material.
+
+```{r Table 3 - optimize thresholds at multiple tax levels}
+th_table <- read.csv("results/thresholds/optimized_ths_table.csv")
+
+keepthese <- c("Mollusca", "Bryozoa", "Cnidaria", "Annelida", "Chaetognatha")
+
+table_3 <- th_table %>%
+  filter(taxa %in% keepthese & method =="best-shared") %>%
+  mutate(f_taxlevel = factor(taxlevel, levels = c("phylum", "class", "order",
+                                                  "family", "genus", "species"))) %>% 
+  select(-taxlevel, -method) %>% 
+  arrange(taxa, desc(marker), f_taxlevel) %>% 
+  mutate(marker2 = marker) %>% 
+  pivot_wider(names_from = c(marker2), values_from = c(best_th_0, best_th_1,
+                                                       best_th_5, best_th_10, best_th_20)) 
+
+table_3_coi <- table_3 %>%
+  filter(marker == "COI") %>% 
+  select(taxa, marker, f_taxlevel, best_th_0_COI, best_th_1_COI,
+         best_th_5_COI, best_th_10_COI, best_th_20_COI)
+         
+table_3_16s <- table_3 %>%
+  filter(marker == "16S") %>% 
+  select(taxa, marker, f_taxlevel, best_th_0_16S, best_th_1_16S,
+         best_th_5_16S, best_th_10_16S, best_th_20_16S)
+
+table_3_final <- table_3_coi %>% 
+  full_join(table_3_16s, by = c("taxa", "f_taxlevel")) %>% 
+  select(-marker.x, -marker.y) %>% 
+  rename_with(., ~ str_replace_all(.,"best_th_", "bestshared_th_"))
+
+# save final table
+write.csv(table_3_final, "tables/Table_3.csv", row.names = F)
+```
+
+
+
+```{r Table 3 - NEW VERSION optimize thresholds at multiple tax levels}
+th_table <- read.csv("results/thresholds/optimized_ths_table.csv")
+
+std_border <- fp_border(color = "black", width = 1)
+keepthese <- c("Mollusca", "Bryozoa", "Cnidaria", "Annelida", "Chaetognatha")
+
+table_3_new <- th_table %>%
+  filter(taxa %in% keepthese  & method == "best-shared") %>%
+  mutate(f_taxlevel = factor(taxlevel,
+                             levels = c("phylum", "class", "order",
+                                        "family", "genus", "species"))) %>%
+  select(-taxlevel, -method) %>%
+  mutate_if(is.numeric, as.character) %>%
+  pivot_longer(!c(taxa, marker, f_taxlevel), names_to =
+                 "error", values_to = "threshold") %>%
+  pivot_wider(., names_from = "f_taxlevel", values_from = "threshold") %>%
+  mutate(error = case_when(error == "best_th_0" ~ "0%",
+                           error == "best_th_1" ~ "1%",
+                           error == "best_th_5" ~ "5%",
+                           error == "best_th_10" ~ "10%",
+                           error == "best_th_20" ~ "20%"))
+table_3_coi <- table_3_new %>% filter(marker == "COI") %>% select(-marker)
+table_3_16s <- table_3_new %>% filter(marker == "16S") %>% select(-marker) %>%
+  rename(phylum_16S = phylum,
+         class_16S = class,
+         order_16S = order,
+         family_16S = family,
+         genus_16S = genus,
+         species_16S = species)
+
+test_merge <- table_3_coi %>% full_join(table_3_16s, by = c("taxa", "error"))
+
+table_3_updated <- table_3_new %>%
+qflextable(.) %>%
+  merge_v(., j = c("marker", "taxa")) %>%
+  valign(j = 1:2, valign = 'top') %>%
+  width(., width = 1) %>%
+  flextable::rotate(., j = 4:9, align = "bottom", rotation = "btlr", part = "header") %>%
+  fit_to_width(., max_width = 8) %>%
+  border_inner_h(.,border = std_border) %>%
+  hline_bottom(., part = "all", border = std_border) %>%
+  hline_top(border = fp_border_default(width = 0),  part = "header")
+
+```
+
+```{r final super fancy try with nested headers}
+# Define a standard border style
+std_border <- fp_border(color = "black", width = 1)
+
+# Define the nested header structure
+header_data <- data.frame(
+  col_keys = names(test_merge),
+  group1 = c(c("", ""), rep("COI", 6), rep("16S", 6)),
+  group2 = c("Taxa", "Error", "Phylum", "Class", "Order", "Family",
+             "Genus", "Species",
+             "Phylum", "Class", "Order", "Family", "Genus", "Species")
+)
+
+
+table_3_updated <- test_merge %>% 
+qflextable(.) %>% 
+  merge_v(., j = c("marker", "taxa")) %>%  
+  valign(j = 1:2, valign = 'top') %>% 
+  width(., width = 1) %>%
+  fit_to_width(., max_width = 8) %>%
+  border_inner_h(.,border = std_border) %>% 
+  hline_bottom(., part = "all", border = std_border) %>% 
+  hline_top(border = fp_border_default(width = 0),  part = "header")  %>% 
+  set_header_df(mapping = header_data, key = "col_keys") %>%
+  merge_h(part = "header")  %>%
+  flextable::rotate(., j = 3:14, align = "bottom",
+                    rotation = "btlr", part = "header", i = 2) %>% 
+  #fontsize(., size = 9, part = "header") %>% 
+  fontsize(., size = 9, part = "all") %>% 
+  width(., j = 3:14, width = 0.4, unit = "in") %>%
+  hrule(., rule = "exact", part = "header") %>% 
+  height(., height = 1, part = "header") 
+
+save_as_docx(table_3_updated, path = "tables/Table_3_optimized_fancy.docx")
+```
+
+
+```{r check on things for main text}
+# how many phyla for each marker you cannot assign species at 5% error?
+View(th_table %>%
+       filter(taxlevel == "species" & method == "best-shared") %>%
+       group_by(marker) %>%
+       summarise(count = sum(is.na(best_th_5))))
+
+# how many phyla for each marker you cannot assign genus at 5% error?
+View(th_table %>%
+       filter(taxlevel == "genus" & method == "best-shared") %>%
+       group_by(marker) %>%
+       summarise(count = sum(is.na(best_th_5))))
+```
+
+## Figure 3 MS -  outcomes by threshold of percent identity
+
+
+```{r prepare data for fig 3}
+# load metrics data and thresholds 
+
+load("results/taxassignment/metrics_ths_bestshared_16s.R")
+load("results/taxassignment/metrics_ths_bestshared_coi.R")
+th_table <- read.csv("results/thresholds/optimized_ths_table.csv")
+
+# keep only best-shared method for pltos
+
+opt_ths <- th_table %>% 
+  filter(method == "best-shared")  %>%
+  mutate(marker2 = marker) %>% 
+    pivot_wider(names_from = c(marker2), values_from = c(best_th_0, best_th_1, best_th_5))
+
+# prepare data for plots
+
+toplot_long <- metrics_all_bestshared_16s %>%
+  bind_rows(metrics_all_bestshared_coi) %>% 
+  select(marker, method, taxa, taxlevel, th, p_under_th, p_correct, p_incorrect) %>% 
+  melt(., id.vars = c("taxa", "taxlevel", "marker", "th", "method"), variable.name = "outcome") %>% 
+  left_join(opt_ths, by = c("taxa", "taxlevel", "marker", "method")) %>% 
+  mutate(f_taxlevel = factor(taxlevel, levels = c("phylum", "class", "order",
+                                                  "family", "genus", "species")),
+         f_marker = factor(marker, levels = c("COI", "16S")),
+         f_th = factor(th,
+                       levels = c("p_under_th", "p_incorrect", "p_correct"),
+                       labels = c("Under threshold", "Incorrect", "Correct")))
+
+toplot_wide <- metrics_all_bestshared_16s %>%
+  bind_rows(metrics_all_bestshared_coi) %>% 
+  select(marker, method, taxa, taxlevel, th, p_under_th, p_correct, p_incorrect) %>% 
+  left_join(opt_ths, by = c("taxa", "taxlevel", "marker", "method")) %>% 
+  mutate(f_taxlevel = factor(taxlevel, levels = c("phylum", "class", "order", 
+                                                  "family", "genus", "species")),
+         f_marker = factor(marker, levels = c("COI", "16S")),
+         f_th = factor(th,
+                       levels = c("p_under_th", "p_incorrect", "p_correct"),
+                       labels = c("Under threshold", "Incorrect", "Correct")))
+
+# save objects for Supporting information
+save(toplot_long, file = "temp-r-objects/toplot_long.R")
+save(toplot_wide, file = "temp-r-objects/toplot_wide.R")
+
+```
+
+The code below for scale_fill_manual() seems counterintuitive but it assigns the correct colors. When in doubt, test by removing the labels and seeing the true factor levels.
+
+```{r Figure 3 MS }
+
+load("temp-r-objects/toplot_long.R")
+
+keepthese_taxa <- c("Annelida", "Bryozoa", "Cnidaria", "Chaetognatha", "Mollusca")
+keepthese_levels <- c("phylum", "family", "genus", "species")
+
+# new test
+toplot_subset <- toplot_long %>% 
+  filter(taxa %in% keepthese_taxa) %>%
+  filter(taxlevel %in% keepthese_levels) %>% 
+  filter(marker == "COI") %>% 
+  mutate(f_th = factor(th,
+                       levels = c("p_under_th", "p_incorrect", "p_correct"),
+                       labels = c("Under threshold", "Incorrect", "Correct")))
+
+fig_3 <- ggplot(toplot_subset, aes(fill = outcome, y = value, x = th)) + 
+  geom_bar(position = "fill", stat = "identity") +
+  xlab("% identity") +
+  ylab("% outcome") +
+  facet_grid(taxa ~ f_taxlevel) +
+  scale_fill_manual(name = "Outcome", values = c("p_under_th" = "#CC79A7",
+                                                 "p_incorrect" = "#E69F00",
+                                                 "p_correct" = "#009E73"),
+                    labels = c("Under threshold", "Correct", "Incorrect")) +
+  scale_y_continuous(labels = scales::percent) +
+  niceplot_MS +
+  theme(strip.background = element_blank(),
+  strip.text.x = element_text(face = "bold",size = 10),
+  strip.text.y = element_text(face = "bold",size = 10))
+
+# save figure as pdf
+ggsave("figures/Figure_3.pdf", fig_3, width = 8, height = 8,  dpi = 300)
+
+
+```
+
+```{r remove all things not in use}
+rm(list = ls()[startsWith(ls(), "fig")])
+rm(list = ls()[startsWith(ls(), "metrics")])
+rm(list = ls()[startsWith(ls(), "classified_")])
+rm(list = ls()[startsWith(ls(), "filtered")])
+rm(list = ls()[startsWith(ls(), "table")])
+rm(list = ls()[startsWith(ls(), "toplot")])
+rm(list = ls()[startsWith(ls(), "uniq")])
+rm(list = ls()[startsWith(ls(), "keep")])
+rm(list = ls()[startsWith(ls(), "getMetrics")])
+rm(list = ls()[startsWith(ls(), "nice")])
+rm(header_data, opt_ths, std_border, test_merge, th_table, alltaxlevels, cbPalette, myths, getBestTh, getThsDataframe)
+```
+

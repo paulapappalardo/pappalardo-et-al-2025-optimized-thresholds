@@ -1,0 +1,184 @@
+---
+title: "R CODE 01: Reference databases"
+author: "Paula Pappalardo"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  pdf_document: default
+  html_document: default
+  word_document: default
+---
+
+## Overview
+
+```{r markdown setup}
+library(knitr)
+
+# tidy options
+
+knitr::opts_chunk$set(echo = T, eval= F, warning = F, message = F, comment = "",
+                      tidy.opts = list(width.cutoff = 55), tidy = TRUE)
+```
+
+The code in this document was used to load, inspect, clean, and summarize information on the reference database. We added information on sequence length, and number of ambiguities in each sequence.
+
+```{r setup}
+# load libraries
+
+library(tidyverse)
+library(seqinr)
+library(data.table)
+library(readxl)
+
+# source functions and objects we need
+source("01b_Reference-databases_functions.R")
+```
+
+Based on our exploratory analysis and manual checks, we identified taxa names or specific strings that do not represent a species binomial name. We save them in objects that are used by the cleaning functions to standardize the taxonomic columns for each taxonomic level available (e.g., make the "Species" column empty if needed), and to not overestimate the number of unique species. This objects are loaded below:
+
+```{r load objects we need}
+# estimates of number of species per phylum to calculate barcode coverage
+spp_richness <- as.data.frame(read_excel("data/number-of-species-per-phyla_2024-06-22.xlsx",
+                                         sheet = "number-of-species-per-phyla")) %>% 
+  select(phylum, min_spp)
+
+```
+
+## Reference database: MIDORI2
+
+The MIDORI2 files version GB256 were downloaded from the MIDORI server (http://www.reference-midori.info/download.php#) on Aug 15, 2023. There are two types of database available: 1) MIDORI longest includes the longest available sequence for each species; MIDORI unique includes all unique haplotypes associated with each species. In addition, MIDORI offers a version that includes sequences classified at least to Genus level, and a version that includes all the sequences, even if they had an assignment at higher taxonomic levels (SP versions). For this project, we used the UNIQUE databases as the reference databases, and the LONGEST database to get our test sequences.
+
+The higher taxonomy from NCBI used by MIDORI does not include Kingdom (or does not differentiate within Eukaryota) so we edited the Kingdom classification based on lower taxonomic levels with the customized function __assignKingdom()__. For each database, we saved R objects with the full expanded taxonomic classification for each database (Kingdom, Phylum, Class, Order, Family, Genus, Species), and we also summarized the taxonomic composition of the database by phylum (e.g., counting the number of unique species).
+
+The total number of sequences for each database is 2,837,343 for COI, and 395,600 for lrRNA. I counted from the downloaded FASTA file using the script below, and also verified that the midori taxonomy objects had identical number of rows to the number of sequences.
+
+```{bash count sequences, eval = F}
+grep -c ">" MIDORI2_UNIQ_NUC_SP_GB256_CO1_BLAST.fasta #2,837,343 
+grep -c ">" MIDORI2_UNIQ_NUC_SP_GB256_lrRNA_BLAST.fasta #395,600
+
+```
+
+
+### lrRNA (16 S for Eukaryotes) unique
+
+
+```{r lrRNA unique - download file and clean names}
+# load fasta file
+
+midori <- read.fasta(file = "data/midori/MIDORI2_UNIQ_NUC_SP_GB256_lrRNA_BLAST.fasta", seqtype = "AA", as.string = TRUE, set.attributes = FALSE)
+
+# parse and clean names
+
+midori_taxonomy <- parseMidoriFastaNames(midori) %>% 
+  mutate(sequence = as.character(midori)) %>%
+  addSequenceInfo(., myfasta = midori) %>%
+  cleanMidoriGenusName()  %>% 
+  cleanMidoriSpeciesName() %>%
+  assignKingdom() %>% 
+  relocate(kingdom, .before = class)
+
+# any without kingdom?
+#View(midori_taxonomy %>% filter(is.na(kingdom)))
+
+# get tax table
+
+midori_tax_table <- getTaxTable(midori_taxonomy, database_name = "unique-16s")
+
+
+# add barcode coverage to taxtable
+
+midori_tax_table_bc <- midori_tax_table %>% 
+  left_join(spp_richness, by = "phylum") %>% 
+  mutate(barcode_coverage = (uniq_species * 100) / min_spp)
+
+# check there are no NAs for barcode coverage
+View(midori_tax_table_bc %>% filter(is.na(barcode_coverage)))
+
+# save taxonomy object and tax table file for later use
+
+save(midori_taxonomy, file = "results/taxfiles/lrRNA_unique_taxonomy.R")
+write.csv(midori_tax_table_bc,"results/taxfiles/taxtable_lrRNA_unique.csv", row.names = F)
+
+```
+
+Check that the midori taxonomy object has all the sequences present in the FASTA file represented:
+
+```{r lrRNA unique - check midori taxonomy numbers}
+# Are there fasta file names NOT in midori taxonomy object?
+length(setdiff(names(midori), midori_taxonomy$fasta_names))
+
+# If so, which names?
+setdiff(names(midori), midori_taxonomy$fasta_names)
+
+# check if there are still things without kingdom
+table(midori_taxonomy$kingdom)
+
+# check that the min_spp is always equal or higher than uniq_species
+View(midori_tax_table_bc %>% filter(uniq_species > min_spp))
+
+# remove things not in use
+
+rm(midori, midori_tax_table, midori_taxonomy, midori_tax_table_bc)
+```
+
+
+### COI Midori-unique GB256
+
+```{r midori unique - load data}
+# load fasta file
+
+midori <- read.fasta(file = "data/midori/MIDORI2_UNIQ_NUC_SP_GB256_CO1_BLAST.fasta", seqtype = "AA", as.string = TRUE, set.attributes = FALSE)
+
+# parse and clean names
+
+midori_taxonomy <- parseMidoriFastaNames(midori) %>% 
+  mutate(sequence = as.character(midori)) %>%
+  addSequenceInfo(., myfasta = midori) %>%
+  cleanMidoriGenusName()  %>% 
+  cleanMidoriSpeciesName() %>% 
+  assignKingdom() %>% 
+  relocate(kingdom, .before = class)
+
+# get tax table
+
+midori_tax_table <- getTaxTable(midori_taxonomy, database_name = "unique-coi")
+
+
+# add barcode coverage to taxtable
+
+midori_tax_table_bc <- midori_tax_table %>% 
+  left_join(spp_richness, by = "phylum") %>% 
+  mutate(barcode_coverage = (uniq_species * 100) / min_spp)
+
+# check there are no NAs for barcode coverage
+#View(midori_tax_table_bc %>% filter(is.na(barcode_coverage)))
+
+# save taxonomy object and tax table file for later use
+
+save(midori_taxonomy, file = "results/taxfiles/coi_unique_taxonomy.R")
+write.csv(midori_tax_table_bc, "results/taxfiles/taxtable_coi_unique.csv", row.names = F)
+```
+
+
+```{r COI unique - check midori taxonomy numbers}
+# Are there fasta file names NOT in midori taxonomy object?
+length(setdiff(names(midori), midori_taxonomy$fasta_names))
+
+# If so, which names?
+setdiff(names(midori), midori_taxonomy$fasta_names)
+
+# check if there are still things without kingdom
+table(midori_taxonomy$kingdom)
+
+# check that the min_spp is always equal or higher than uniq_species
+View(midori_tax_table_bc %>% filter(uniq_species > min_spp))
+
+# check we have richness estimates for all
+View(midori_tax_table_bc %>% filter(is.na(min_spp)))
+
+
+# remove things not in use
+
+rm(midori, midori_tax_table, midori_taxonomy, spp_richness, midori_tax_table_bc)
+rm(nonmarine_taxa, not_a_genus, not_species, problematics, addSequenceInfo, assignKingdom, cleanMidoriGenusName, cleanMidoriSpeciesName, countAmbiguities, filterOutTerrestrial, getTaxTable, parseMidoriFastaNames)
+```
+

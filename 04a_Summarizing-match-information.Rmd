@@ -1,0 +1,645 @@
+---
+title: "R CODE 04: Summarizing outcome information and plots"
+author: "Paula Pappalardo"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  pdf_document: default
+
+---
+# Overview
+
+
+```{r markdown setup}
+library(knitr)
+
+# tidy options
+
+knitr::opts_chunk$set(echo = T, eval= F, warning = F, message = F, comment = "",
+                      tidy.opts = list(width.cutoff = 55), tidy = TRUE)
+```
+
+This file has code for creating outcome summary tables for matches to Kingdom and Phylum, for all eukaryotes.
+
+```{r setup}
+# tidy options
+
+knitr::opts_chunk$set(echo = T, eval = F, warning = F, message = F, comment = "")
+
+# load libraries
+
+library(tidyverse)
+library(flextable)
+library(ggbeeswarm)
+library(seqinr)
+library(gridExtra)
+library(ggpubr)
+library(scales)
+library(cowplot)
+library(readxl)
+library(egg)
+library(ggh4x)
+
+# source functions we need
+
+source("04b_Summarizing-match-information_functions.R")
+
+```
+
+Set up some things we need that are useful across databases:
+
+```{r random things we need}
+# nice plot formats
+# for analysis/slides
+niceplot <- theme_bw() +
+  theme(panel.grid.major = element_blank(),
+  panel.grid.minor = element_blank(),
+  axis.title.x = element_text(face = "bold", size = 14,
+  margin = margin(t = 20, r = 0, b = 0, l = 0)),
+  axis.title.y = element_text(face = "bold", size = 14,
+  margin = margin(t = 0, r = 20, b = 0, l = 0)),
+  axis.text.x = element_text(size = 13),
+  axis.text.y = element_text(size = 13),
+  legend.text = element_text(size = 13),
+  legend.title = element_text(size = 13),
+  legend.position = "right",
+  panel.border = element_blank(),
+  axis.line = element_line(colour = "black"))
+
+# for final figures
+niceplot_MS <- theme_bw() +
+  theme(panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        axis.title.x = element_text(face = "bold", size = 12),
+                                    #margin = margin(t = 20, r = 0, b = 0, l = 0)),
+        axis.title.y = element_text(face = "bold", size = 12),
+                                    #margin = margin(t = 0, r = 20, b = 0, l = 0)),
+        axis.text.x = element_text(size = 10, angle= 90, hjust= 1),
+        axis.text.y = element_text(size = 10),
+        axis.text = element_text(size = 11, color = "black"),
+        axis.title = element_text(size = 11, color = "black"),
+        legend.text = element_text(size = 12),
+        legend.title = element_text(size = 12),
+        legend.position = "right")
+
+# palette color blind friendly
+
+cbPalette <- c("#E69F00","#56B4E9", "#999999", "#009E73",
+                 "#F0E442", "#0072B2","#D55E00","#CC79A7" )
+
+
+```
+
+```{r load clasified files and tax tables}
+# classified
+
+# lrRNA
+
+load("results/taxassignment/classified_best_hit_lrRNA.R")
+load("results/taxassignment/classified_best_shared_lrRNA.R")
+
+# COI
+load("results/taxassignment/classified_best_hit_COI.R")
+load("results/taxassignment/classified_best_shared_COI.R")
+
+# taxtables
+
+uniqtaxtable_coi <- read.csv("results/taxfiles/taxtable_coi_unique.csv")
+uniqtaxtable_lrRNA <- read.csv("results/taxfiles/taxtable_lrRNA_unique.csv")
+
+
+# filtered test sequences
+load("results/filteredseqs/lrRNA_filtered_seqs_marine_taxonomy.R")
+load("results/filteredseqs/coi_filtered_seqs_marine_taxonomy.R")
+```
+
+
+# Summary tables
+
+Create summary tables pooling outcome information (percent correct, percent incorrect, percent unassigned) by kingdom, phylum, and species. For these we are using specific functions that will summarize data from the results_classified files. The summary functions also attach the taxonomic tables that contains description of the reference database, so we can have those on hand for models and plots.
+
+```{r lrRNA - create summaries}
+
+#-------Kingdom
+
+# summary of matches by kingdom
+
+kinsummary_besthit_lrRNA <- createSummaryByKingdom(classified_best_hit_lrRNA,
+                                                taxtable = uniqtaxtable_lrRNA,
+                                                marker = "lrRNA") 
+
+kinsummary_bestshared_lrRNA <- createSummaryByKingdom(classified_best_shared_lrRNA,
+                                                taxtable = uniqtaxtable_lrRNA,
+                                                marker = "lrRNA") 
+# save tables
+
+save(kinsummary_besthit_lrRNA, file = "temp-r-objects/kingdom_matches_besthit_lrRNA.R")
+save(kinsummary_bestshared_lrRNA, file = "temp-r-objects/kingdom_matches_bestshared_lrRNA.R")
+
+
+#-------Phylum
+
+# summary of matches by phylum
+
+physummary_besthit_lrRNA <- createSummaryByPhylum(classified_best_hit_lrRNA,
+                                               taxtable = uniqtaxtable_lrRNA,
+                                               marker = "lrRNA") 
+
+physummary_bestshared_lrRNA <- createSummaryByPhylum(classified_best_shared_lrRNA,
+                                               taxtable = uniqtaxtable_lrRNA,
+                                               marker = "lrRNA") 
+# save tables
+save(physummary_besthit_lrRNA, file = "temp-r-objects/phylum_matches_besthit_lrRNA.R")
+save(physummary_bestshared_lrRNA, file = "temp-r-objects/phylum_matches_bestshared_lrRNA.R")
+
+
+#--------Species
+
+sppsummary_bestshared_lrRNA <- summarizeSppMatchesByPhylum(classified_best_shared_lrRNA,
+                                               taxtable = uniqtaxtable_lrRNA,
+                                               marker = "lrRNA") 
+toplot <- sppsummary_bestshared_lrRNA %>% 
+  filter(query_phylum %in% filtered_seqs_marine_16s$phylum) 
+```
+
+```{r lrRNA - check things for main manuscript}
+# how many remained unassigned
+View(physummary_besthit_lrRNA %>% filter(p_unassigned == 100))
+View(physummary_besthit_lrRNA %>% filter(n_correct == 0 & n_incorrect == 0))
+View(physummary_bestshared_lrRNA %>% filter(n_correct == 0 & n_incorrect == 0))
+```
+
+```{r COI - create summaries}
+#-------Phylum
+
+# summary of matches by phylum
+
+physummary_besthit_coi <- createSummaryByPhylum(classified_best_hit_coi,
+                                               taxtable = uniqtaxtable_coi,
+                                               marker = "COI") 
+
+physummary_bestshared_coi <- createSummaryByPhylum(classified_best_shared_coi,
+                                               taxtable = uniqtaxtable_coi,
+                                               marker = "COI") 
+# save tables
+
+save(physummary_besthit_coi, file = "temp-r-objects/phylum_matches_besthit_coi.R")
+save(physummary_bestshared_coi, file = "temp-r-objects/phylum_matches_bestshared_coi.R")
+
+#-------Kingdom
+
+# summary of matches by kingdom
+
+kinsummary_besthit_coi <- createSummaryByKingdom(classified_best_hit_coi,
+                                                taxtable = uniqtaxtable_coi,
+                                                marker = "COI") 
+
+kinsummary_bestshared_coi <- createSummaryByKingdom(classified_best_shared_coi,
+                                                taxtable = uniqtaxtable_coi,
+                                                marker = "COI") 
+# save tables
+save(kinsummary_besthit_coi, file = "temp-r-objects/kingdom_matches_besthit_coi.R")
+save(kinsummary_bestshared_coi, file = "temp-r-objects/kingdom_matches_bestshared_coi.R")
+
+#--------Species
+
+sppsummary_bestshared_coi <- summarizeSppMatchesByPhylum(classified_best_shared_coi,
+                                               taxtable = uniqtaxtable_coi,
+                                               marker = "COI") 
+toplot_coi <- sppsummary_bestshared_coi %>% 
+  filter(query_phylum %in% filtered_seqs_marine_coi$phylum) 
+```
+
+Check with phyla remained unassigned:
+
+```{r COI - check things for main manuscript}
+# how many remained unassigned
+View(physummary_besthit_coi %>% filter(p_unassigned == 100))
+View(physummary_besthit_coi %>% filter(n_correct == 0 & n_incorrect == 0))
+View(physummary_bestshared_coi %>% filter(n_correct == 0 & n_incorrect == 0))
+```
+
+## Table S2
+
+```{r create kingdom summaries - Table S2}
+load("temp-r-objects/kingdom_matches_besthit_lrRNA.R")
+load("temp-r-objects/kingdom_matches_bestshared_lrRNA.R")
+load("temp-r-objects/kingdom_matches_besthit_coi.R")
+load("temp-r-objects/kingdom_matches_bestshared_coi.R")
+
+# combine best hit and best shared results for each marker
+# 16S
+kin_16s <- kinsummary_besthit_lrRNA %>% 
+  select(query_kingdom, n_seqs, n, p_correct, p_incorrect, p_unassigned) %>% 
+  mutate(marker = "16S") %>% 
+  left_join(select(kinsummary_bestshared_lrRNA, query_kingdom, p_correct,
+                   p_incorrect, p_unassigned), by = "query_kingdom")
+# COI
+kin_coi <- kinsummary_besthit_coi %>% 
+  select(query_kingdom, n_seqs, n, p_correct, p_incorrect, p_unassigned) %>% 
+  mutate(marker = "COI") %>% 
+  left_join(select(kinsummary_bestshared_coi, query_kingdom, p_correct,
+                   p_incorrect, p_unassigned), by = "query_kingdom")
+
+# Create Table S1
+table_s2 <- kin_coi %>%
+  bind_rows(kin_16s) %>% 
+  relocate(p_correct.y, .after = p_correct.x) %>% 
+  relocate(p_incorrect.y, .after = p_incorrect.x) %>% 
+  relocate(p_unassigned.y, .after = p_unassigned.x) %>% 
+  rename(p_correct_besthit = p_correct.x,
+         p_incorrect_besthit = p_incorrect.x,
+         p_unassigned_besthit = p_unassigned.x,
+         p_correct_bestshared = p_correct.y,
+         p_incorrect_bestshared = p_incorrect.y,
+         p_unassigned_bestshared = p_unassigned.y)
+
+write.csv(table_s2, "tables/Table_S2_kingdom.csv", row.names = F)
+```
+
+## Table S3
+
+```{r create phylum summaries - Table S3}
+
+load("temp-r-objects/phylum_matches_besthit_lrRNA.R")
+load("temp-r-objects/phylum_matches_bestshared_lrRNA.R")
+load("temp-r-objects/phylum_matches_besthit_coi.R")
+load("temp-r-objects/phylum_matches_bestshared_coi.R")
+
+phy_16s <- physummary_besthit_lrRNA %>% 
+  select(query_phylum, n_seqs, n, p_correct, p_incorrect, p_unassigned) %>% 
+  mutate(marker = "16S") %>% 
+  left_join(select(physummary_bestshared_lrRNA, query_phylum, p_correct,
+                   p_incorrect, p_unassigned), by = "query_phylum")
+
+phy_coi <-physummary_besthit_coi %>% 
+  select(query_phylum, n_seqs, n, p_correct, p_incorrect, p_unassigned) %>% 
+  mutate(marker = "COI") %>% 
+  left_join(select(physummary_bestshared_coi, query_phylum, p_correct,
+                   p_incorrect, p_unassigned), by = "query_phylum")
+
+
+table_s3_phylum <- phy_coi %>%
+  bind_rows(phy_16s) %>% 
+  relocate(p_correct.y, .after = p_correct.x) %>% 
+  relocate(p_incorrect.y, .after = p_incorrect.x) %>% 
+  relocate(p_unassigned.y, .after = p_unassigned.x) %>% 
+  select(-query_kingdom.y) %>% 
+  relocate(marker, .before = query_kingdom.x)
+
+names(table_s3_phylum) <- c("marker", "kingdom", "phylum", "n_seqs", "n_tested",
+                            "p_correct_besthit", "p_correct_bestshared",
+                            "p_incorrect_besthit", "p_incorrect_bestshared",
+                            "p_unassigned_besthit", "p_unassigned_bestshared")
+
+write.csv(table_s3_phylum, "tables/Table_S3_phylum.csv", row.names = F)
+```
+
+## Figure 2 - barcode representation per phyla and outcomes for each marker
+
+
+```{r Figure 2 - barcode representation and outcomes}
+# data we need
+load("temp-r-objects/phylum_matches_bestshared_coi.R")
+load("temp-r-objects/phylum_matches_bestshared_lrRNA.R")
+
+toplot_nseqs <- physummary_bestshared_coi %>%
+  bind_rows(physummary_bestshared_lrRNA) %>% 
+  arrange(query_kingdom, query_phylum) %>%
+  mutate(taxa = paste0(query_kingdom, ":", query_phylum)) 
+toplot_nseqs$taxa_id <- 1:nrow(toplot_nseqs)
+
+n_seqs <- toplot_nseqs %>% 
+  ggplot(., aes(x=reorder(taxa, -taxa_id), y= n)) +
+  geom_bar(stat="identity") +
+  theme_bw() +
+  facet_wrap(~marker) + 
+  theme(plot.title = element_text(face="bold"),
+        axis.title= element_text(face="bold"),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank()) +
+  xlab("") +
+  ylab("Barcode representation") +
+  coord_flip() +
+  niceplot_MS +
+  scale_y_log10(labels = comma) +
+  theme(axis.text.x = element_text(angle=0, hjust = 0.5))
+
+
+toplot_coverage <- physummary_bestshared_coi %>%
+  bind_rows(physummary_bestshared_lrRNA) %>% 
+  #mutate(taxa = paste0(query_phylum, ";", query_kingdom)) %>% 
+  arrange(query_kingdom, query_phylum) %>%
+  mutate(taxa = paste0(query_kingdom, ":", query_phylum)) 
+toplot_coverage$taxa_id <- 1:nrow(toplot_coverage)
+
+barcode_coverage_new <- toplot_coverage %>% 
+     mutate(barcode_freq = barcode_coverage/100) %>% 
+     ggplot(., aes(interaction(reorder(query_phylum, -taxa_id), query_kingdom, sep = "!"),
+                   y= barcode_freq)) +
+     #geom_bar(stat="identity") +
+     geom_bar(stat="identity") +
+     theme_bw() +
+     facet_grid(~marker) + 
+     theme(plot.title = element_text(face="bold"),
+           axis.title= element_text(face="bold"),
+           panel.grid.major = element_blank(),
+           panel.grid.minor = element_blank()) +
+     xlab("") +
+     ylab("Barcode representation") +
+     scale_y_continuous(labels = scales::percent) +
+     coord_flip() +
+     niceplot_MS +
+    geom_text(aes(label=n_seqs), vjust= 0.3, hjust = -0.2, size = 2) +
+    theme(axis.text.x = element_text(angle=0, hjust = 0.5, size = 6)) +
+     scale_x_discrete(guide = guide_axis_nested(delim = "!"))
+
+
+toplot_outcome <- physummary_bestshared_coi %>% 
+  bind_rows(physummary_bestshared_lrRNA) %>%
+  select(query_kingdom, query_phylum, marker, barcode_coverage,
+         n_incorrect, n_correct, n_unassigned) %>% 
+  pivot_longer(!c(query_kingdom, query_phylum, barcode_coverage, marker),
+               names_to = "n_outcome", values_to = "count") %>%
+  arrange(query_kingdom, query_phylum) %>%
+  mutate(taxa = paste0(query_kingdom, ":", query_phylum)) 
+toplot_outcome$taxa_id <- 1:nrow(toplot_outcome)
+
+outcome_new <-  toplot_outcome %>% 
+  #ggplot(., aes(fill = n_outcome, y = count, x = reorder(taxa, -taxa_id))) + 
+  ggplot(., aes(interaction(reorder(query_phylum, -taxa_id),query_kingdom, sep = "!"),
+                y= count, fill = n_outcome)) +
+  geom_bar(position = "fill", stat = "identity") +
+  xlab("") +
+  facet_wrap(~marker) +
+  ylab("Outcome") +
+   scale_fill_manual(name = "Outcome",
+                    values = c("n_unassigned" = "#CC79A7",
+                               "n_correct" = "#009E73",
+                               "n_incorrect" = "#E69F00"),
+                    breaks = c("n_unassigned",
+                               "n_correct",
+                               "n_incorrect"),
+                    labels = c("Unassigned",
+                               "Correct",
+                               "Incorrect")) +
+  scale_y_continuous(labels = scales::percent) +
+  niceplot_MS +
+  theme(axis.text.x = element_text(angle=-90)) +
+  coord_flip() +
+  theme(axis.text.x = element_text(angle=0, hjust = 0.7, size = 7))
+
+# create final figure
+rep_and_outcomes <- egg::ggarrange(barcode_coverage_new +
+                                     theme(axis.text.y = element_text(size = 8, vjust = 0.3)), 
+          outcome_new + 
+               theme(axis.text.y = element_blank(),
+                     axis.ticks.y = element_blank(),
+                     axis.title.y = element_blank() ),
+          nrow = 1)
+
+# save figure as pdf
+ggsave("figures/Figure_2.pdf", rep_and_outcomes, height = 7, width = 11, dpi = 300)
+```
+
+
+## Number of sequences simulations
+
+The goal here was to simulate outcomes based on number of sequences ignoring the taxonomic group, as a way to check if there are some phyla more prune to errors, or if the error is always random and related to the numbrer of sequences. 
+
+First, I created a vector of ns, and then made a function to calculate the outcomes subsampling based on number of sequences, ignoring the taxonomic affiliation of the sequences. 
+
+```{r function and things for error checks}
+sim_n_coi <- c(5, 10, 20, 30, 50, 100, 300, 700, 1000, 5000, 10000, 50000, 100000, 140000) 
+sim_n_16s <- c(3, 8, 18, 25, 45, 90, 200, 500, 900, 2000, 7000, 13000, 20000, 30000)
+
+getOutcomes_phylum <- function(N, mydf){
+  #mytaxlevel = paste("outcome", taxlevel, "final", sep = "_")
+  #myvec <- mydf %>% select(!!mytaxlevel) %>% unlist(as.vector(.))
+  # random sample of N sequences from mydf
+  touse <- sample(mydf$outcome_phylum_final, N)
+  # get number of incorrect assignments
+  n_incorrect = length(touse[which(touse == "incorrect")])
+  p_incorrect <- round((n_incorrect * 100)/N, 2)
+  # get number of correct assignments
+  n_correct = length(touse[which(touse == "correct")])
+  p_correct <- round((n_correct * 100)/N, 2)
+  # get number of correct assignments
+  n_unassigned = length(touse[which(touse == "unassigned")])
+  p_unassigned <- round((n_unassigned * 100)/N, 2)
+  # combine results
+  myresults <- data.frame(sim_n = N, p_incorrect = p_incorrect,
+                          p_correct = p_correct, p_unassigned = p_unassigned)
+  return(myresults)
+}
+# to test
+# testresults <- map_dfr(sim_n, ~ getPincorrect(N = .x, mydf = classified_best_shared_coi, taxlevel = "phylum")) 
+```
+
+Below I am calculating 10,000 samples of sampling using the vector of predefined number of sequences, to calculate the percent outcome in matches to phylum. I used the results classified files based on the best-shared approach.
+
+__NOTE:__ The for loops are slow, so saving the temporary objects is useful 
+
+```{r nseq check matches to phylum - COI}
+# simulate coi ouctomes based on number of sequences vector
+myresults_phylum <- map_dfr(sim_n_coi,
+                            ~ getOutcomes_phylum(N = .x, mydf = classified_best_shared_coi))
+
+for(i in 1:10000){
+  print(paste("replicate:", i, sep = " "))
+        current_result <- map_dfr(sim_n_coi,
+                                  ~ getOutcomes_phylum(N = .x, mydf = classified_best_shared_coi))
+        myresults_phylum  <- current_result %>% bind_rows(myresults_phylum )
+}
+
+save(myresults_phylum, file = "temp-r-objects/myresults_phylum_coi_n_sims_10000reps.R")
+
+#load("temp-r-objects/myresults_phylum_coi_n_sims.R")
+
+coi_shared_phylum_10000_plot <- ggplot(myresults_phylum ,
+                                       aes(x = factor(sim_n), y = p_incorrect)) +
+  geom_boxplot() +
+  niceplot +
+  ggtitle("Matches to phylum - COI - 1,000 reps") +
+  theme(axis.text.x = element_text(angle = 90, hjust = 0.95, vjust = 0.5))
+
+```
+
+
+```{r nseq check matches to phylum - 16S}
+# simulate 16s ouctomes based on number of sequences vector
+myresults_phylum_16s <- map_dfr(sim_n_16s,
+                                ~ getOutcomes_phylum(N = .x, mydf = classified_best_shared_lrRNA)) 
+
+for(i in 1:10000){
+  print(paste("replicate:", i, sep = " "))
+        current_result <- map_dfr(sim_n_16s,
+                                  ~ getOutcomes_phylum(N = .x, mydf = classified_best_shared_lrRNA))
+        myresults_phylum_16s  <- current_result %>% bind_rows(myresults_phylum_16s )
+}
+
+
+save(myresults_phylum_16s, file = "temp-r-objects/myresults_phylum_16s_n_sims_10000reps.R")
+
+#load("temp-r-objects/myresults_phylum_16s_n_sims.R")
+
+lrRNA_shared_phylum_10000_plot <- ggplot(myresults_phylum,
+                                         aes(x = factor(sim_n), y = p_incorrect)) +
+  geom_boxplot() +
+  niceplot +
+  ggtitle("Matches to phylum - 16S - 1,000 reps") +
+  theme(axis.text.x = element_text(angle = 90, hjust = 0.95, vjust = 0.5))
+
+```
+
+## Figure S3
+
+```{r figure S3 - outcomes versus n seqs and barcode representation}
+# make 16S combined dataset to plot number of sequences
+n_seqs_16s <- physummary_bestshared_lrRNA %>% 
+  select(query_phylum, p_incorrect, p_correct, p_unassigned, n_seqs) %>% 
+  mutate(marker = "16S")
+
+n_seqs_coi <- physummary_bestshared_coi%>% 
+  select(query_phylum, p_incorrect, p_correct, p_unassigned, n_seqs) %>% 
+  mutate(marker = "COI")
+
+n_seqs <- n_seqs_16s %>% bind_rows(n_seqs_coi)
+
+# make COI combined dataset to plot barcode coverage
+bc_16s <- physummary_bestshared_lrRNA %>% 
+  select(query_phylum, p_incorrect, p_correct, p_unassigned, barcode_coverage) %>% 
+  mutate(marker = "16S")
+
+bc_coi <- physummary_bestshared_coi %>% 
+  select(query_phylum, p_incorrect, p_correct, p_unassigned, barcode_coverage) %>% 
+  mutate(marker = "COI")
+
+bc <- bc_16s %>% bind_rows(bc_coi)
+
+load("temp-r-objects/myresults_phylum_coi_n_sims_10000reps.R")
+load("temp-r-objects/myresults_phylum_16s_n_sims_10000reps.R")
+
+myresults_phylum$marker <- "COI"
+myresults_phylum_16s$marker <- "16S"
+
+# create plot
+fig1_a <-  ggplot(n_seqs, aes(x = n_seqs, y= p_incorrect, fill = marker)) +
+    geom_point(size = 3, shape = 21) +
+    niceplot +
+    ggtitle("A.") +
+    xlab("Number of sequences") +
+    ylab("Percent incorrect") +
+    scale_x_log10(labels = comma) +
+    scale_y_log10(labels = comma, limits = c(0.1, 100)) +
+    scale_fill_manual(values = cbPalette) +
+ geom_point(data = myresults_phylum, aes(x = sim_n, y = p_incorrect),
+               shape = 4, color = "#56B4E9") +
+    geom_point(data = myresults_phylum_16s, aes(x = sim_n, y = p_incorrect),
+               shape = 4, color =  "#E69F00") +
+    theme(axis.title.x = element_blank()) 
+
+fig1_b <-  ggplot(bc, aes(x = barcode_coverage, y= p_incorrect, fill = marker)) +
+    geom_point(size = 3, shape = 21) +
+    niceplot +
+    ggtitle("B.") +
+    xlab("Barcode coverage") +
+    ylab("") +
+    theme(axis.title.y = element_text(color = "#D55E00")) +
+    scale_y_log10(labels = comma, limits = c(0.1, 100)) +
+    scale_fill_manual(values = cbPalette) +
+    theme(axis.title.x = element_blank()) 
+
+
+fig1_c <-  ggplot(n_seqs, aes(x = n_seqs, y= p_correct, fill = marker)) +
+    geom_point(size = 3, shape = 21) +
+    niceplot +
+    ggtitle("C.") +
+    xlab("Number of sequences") +
+    ylab("Percent correct") +
+    scale_x_log10(labels = comma) +
+    scale_fill_manual(values = cbPalette) +
+    theme(axis.title.x = element_blank()) +
+    geom_point(data = myresults_phylum, aes(x = sim_n, y = p_correct),
+               shape = 4, color = "#56B4E9") +
+    geom_point(data = myresults_phylum_16s, aes(x = sim_n, y = p_correct),
+               shape = 4, color = "#E69F00")
+
+fig1_d <-  ggplot(bc, aes(x = barcode_coverage, y= p_correct, fill = marker)) +
+    geom_point(size = 3, shape = 21) +
+    niceplot +
+    ggtitle("D.") +
+    xlab("Barcode coverage") +
+    ylab("") +
+    scale_fill_manual(values = cbPalette) +
+    theme(axis.title.x = element_blank()) 
+
+fig1_e <-  ggplot(n_seqs, aes(x = n_seqs, y= p_unassigned, fill = marker)) +
+    geom_point(size = 3, shape = 21) +
+    niceplot +
+    ggtitle("E.") +
+    xlab("Number of sequences") +
+    ylab("Percent unassigned") +
+    scale_x_log10(labels = comma) +
+    scale_fill_manual(values = cbPalette)  +
+    geom_jitter(data = myresults_phylum, aes(x = sim_n, y = p_unassigned),
+                shape = 4, color = "#56B4E9", alpha = 0.5) +
+    geom_jitter(data = myresults_phylum_16s, aes(x = sim_n, y = p_unassigned),
+                shape = 4, color ="#E69F00", alpha = 0.5)
+
+fig1_f <-  ggplot(bc, aes(x = barcode_coverage, y= p_unassigned, fill = marker)) +
+    geom_point(size = 3, shape = 21) +
+    niceplot +
+    ggtitle("F.") +
+    xlab("Barcode coverage") +
+    ylab("") +
+    scale_fill_manual(values = cbPalette) 
+
+```
+
+```{r figure s3 common legend with cowplot}
+# arrange the three plots in a single row
+prow <- plot_grid(
+  fig1_a + theme(legend.position="none"),
+  fig1_b + theme(legend.position="none"),
+  fig1_c + theme(legend.position="none"),
+  fig1_d + theme(legend.position="none"),
+  fig1_e + theme(legend.position="none"),
+  fig1_f + theme(legend.position="none"),
+  align = 'vh',
+  nrow = 3
+)
+prow
+
+# extract the legend from one of the plots
+legend <- get_legend(
+  # create some space to the left of the legend
+  fig1_a + theme(legend.box.margin = margin(0, 0, 0, 12))
+)
+
+# add the legend to the row we made earlier. Give it one-third of 
+# the width of one plot (via rel_widths).
+fig_S3 <- plot_grid(prow, legend, rel_widths = c(3, .4))
+
+ggsave("figures/Fig_S3.pdf",
+fig_S3, width = 10, height = 13, dpi = 300)
+
+save(fig_S3, file = "temp-r-objects/figure_S3.R")
+```
+
+
+```{r remove all things not in use}
+rm(list = ls()[startsWith(ls(), "fig")])
+rm(list = ls()[startsWith(ls(), "bc_")])
+rm(list = ls()[startsWith(ls(), "classified_")])
+rm(list = ls()[startsWith(ls(), "kinsummary")])
+rm(list = ls()[startsWith(ls(), "filtered")])
+rm(list = ls()[startsWith(ls(), "n_seqs")])
+rm(list = ls()[startsWith(ls(), "physummary")])
+rm(list = ls()[startsWith(ls(), "kin_")])
+rm(list = ls()[startsWith(ls(), "myresults_")])
+rm(list = ls()[startsWith(ls(), "niceplot")])
+rm(list = ls()[startsWith(ls(), "toplot")])
+rm(list = ls()[startsWith(ls(), "phy_")])
+rm(barcode_coverage_new, bc, legend, outcome_new, prow, rep_and_outcomes, sppsummary_bestshared_coi, sppsummary_bestshared_lrRNA, table_s2, table_s3_phylum, uniqtaxtable_coi, uniqtaxtable_lrRNA, cbPalette, sim_n_16s, sim_n_coi, createSummaryByKingdom, createSummaryByPhylum, createSummaryByPhylumByTh, getOutcomes_phylum, summarizeSppMatchesByPhylum)
+```
+

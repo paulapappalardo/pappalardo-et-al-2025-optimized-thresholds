@@ -1,0 +1,442 @@
+---
+title: "R CODE 03: Classifying BLAST results"
+author: "Paula Pappalardo"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  pdf_document: default
+  html_document: default
+  word_document: default
+---
+
+
+# Overview
+
+
+```{r markdown setup}
+library(knitr)
+
+# tidy options
+
+knitr::opts_chunk$set(echo = T, eval= F, warning = F, message = F, comment = "",
+                      tidy.opts = list(width.cutoff = 55), tidy = TRUE)
+```
+
+This file has code to load and filter the BLAST results to get them ready for downstream analysis. 
+
+```{r setup}
+# tidy options
+
+knitr::opts_chunk$set(echo = T, eval = F, warning = F, message = F, comment = "")
+
+# load libraries
+library(tidyverse)
+library(flextable)
+library(vroom)
+library(janitor)
+
+# source functions we need
+
+source("03b_Classifying-BLAST-results_functions.R")
+```
+
+The test sequences were run against the MIDORI UNIQUE SP database for each marker. Blast version 2.10.1 was run in the SI-HPC using:
+
+*blastn -task blastn -db databaseName -query querySeqs -max_target_seqs 100  -word_size 11 -evalue 10 -outfmt "10 qseqid sseqid evalue bitscore length qcovs nident pident" -out blastResults.csv*
+
+The BLAST results are first filtered to keep only good quality matches, where:
+
+- percent_coverage > 95%
+- alignment length > 300
+- evalue < 0.01
+
+Second, the blast to itself is removed for each sequence. Then, to make computation faster downstream (blast results file are dozens of GB) we keep only the first 30 rows of the blast result for each query ID. In this 30, we analyze ALL the similarity measures and keep track of cases where they are identical for different rows.
+
+Third, from the clean BLAST datasets we picked one final match for each query sequence, using two approaches:
+
+*best-hit*: we kept the top hit from the blast results, regardless if the second hit had identical similarity measures.
+*best-shared*: when two or more rows had identical similarity measures (evalue, bitscore, length, qcovs, nident, pident), we used a customized function to only keep the taxonomic assignment (or taxonomic level), for which the match agrees. For example, identical matches to Balanus glandula or Balanus amphitrite will only end up with classification to Balanus; but identical matches to Balanus glandula will retain the species Balanus glandula.
+
+## MIDORI lrRNA 
+  
+```{r lrRNA test sequences - load and filter data}
+# load midori lrRNA taxonomy
+
+load("results/taxfiles/lrRNA_unique_taxonomy.R")
+load("results/filteredseqs/lrRNA_filtered_seqs_all_taxonomy.R")
+
+
+# load blast results and add taxonomy
+
+midori_blast <- vroom("data/blast-results/blast-results_lrRNA-seqs_midori256.tsv",
+                         col_names = c("query_seqid", "result_seqid", "evalue", "bitscore",
+                         "length", "percent_coverage", "nident", "percent_identity"),
+                         delim = "\t")
+
+# Filter blast result by quality, remove blast to itself and keep only 30 rows
+
+midori_blast_filtered <- midori_blast %>%
+  filterBlastResults(., n_to_keep = 50,  min_cov = 95,
+                     min_length = 300, max_evalue = 0.01)
+
+# save midori_blast_filtered
+save(midori_blast_filtered, file = "temp-r-objects/midori_blast_filtered_lrRNA.R")
+#load("temp-r-objects/midori_blast_filtered_lrRNA.R")
+
+# # Add columns to identify identical "best" matches
+midori_checked <- midori_blast_filtered %>%
+  group_by(query_seqid) %>% # first grouping if for the tagging function
+  group_map(~ tagIdenticalHits(.x), .keep = T) %>%
+  do.call("bind_rows", .)
+
+# save midori_checked since it takes so long to create
+save(midori_checked, file = "temp-r-objects/midori_checked_lrRNA.R")
+
+# load save object
+#load("temp-r-objects/midori_checked_lrRNA.R")
+
+# # identify the ones we need to check manually
+# View(midori_checked %>% filter(best_check == "to check") %>% distinct(query_seqid))
+# View(midori_checked %>% filter(best_check == "to check") %>%
+# filter(percent_identity > 98) %>% distinct(query_seqid))
+
+# remove things not in use
+rm(midori_blast_filtered)
+```
+
+There are 10560/98064 cases where the similarity measures are identical in at least 2 rows. Of these 6098 occur in "good" matches (matches with >98% percent identity). Double checking randomly some of the good matches, it seems that they are simply cases where there are different sequences belonging to the same species. But to make sure of the effect of this, we tested two methods to pick the final hit for each query sequence:
+- best-hit
+- best-shared
+
+### lrRNA: pick final hit
+
+Here, first we add higher taxonomy for the TEST lrRNA sequences and then pick a final hit using two approaches: 1) best-hit, 2) best-shared. We use a full join so that test sequences that were not returned in the blast results are put back in so we account for the additional unassigned entries.
+
+```{r lrRNA - pick final hit}
+# assign higher taxonomy to checked results
+midori_checked_withTax <- midori_checked %>% 
+  filter(query_seqid %in% filtered_seqs_all_16s$fasta_names) %>% 
+  full_join(data.frame(query_seqid = filtered_seqs_all_16s$fasta_names),
+            by = c("query_seqid")) %>% 
+  addTaxToBlastResults(., midori_taxonomy = midori_taxonomy)
+
+# check all match to same sequence got removed
+#table(midori_checked_withTax$is_same) #ok, all NO
+
+#-----Common ancestor
+# summarize assignments using most recent common ancestor
+# (for queryids including rows with identical similarity measures)
+# this will only PART of the result and need to be combined with the rest
+midori_mrca <- midori_checked_withTax %>% 
+  filter(best_check == "to check") %>% 
+  getCommonAncestor_benchmarking(.)
+
+# get final dataset combining mrca results with best hits
+# now is full dataset with one (best or mrca) per queryid
+midori_bestshared <- midori_checked_withTax %>% 
+  filter(best_check == "is best" | is.na(best_check)) %>% 
+  distinct(query_seqid, .keep_all = T) %>% # keep first if there were no conflicts
+  select(-evalue, -bitscore, -length, -nident, -sim_values, -tagged, -is_same) %>% 
+  bind_rows(midori_mrca) %>% # combine with the ones with conflicts resolved with common ancestor
+  select(-best_check)
+
+#------Best hit
+# summarize assignments using best hit
+midori_besthit <- midori_checked_withTax %>% 
+  distinct(query_seqid, .keep_all = T) %>% 
+  select(-evalue, -bitscore, -length, -nident, -sim_values, -tagged, -is_same, -best_check) 
+
+# save final assignments
+save(midori_bestshared, file = "results/taxassignment/midori_bestshared_lrRNA.R")
+save(midori_besthit, file = "results/taxassignment/midori_besthit_lrRNA.R")
+```
+
+
+### lrRNA: Classify outcomes using BLAST results
+
+```{r lrRNA  test sequences - classify files}
+
+# classify results using best hit
+
+classified_best_hit_lrRNA <- midori_besthit %>%
+  getOutcome() %>% 
+  addFinalOutcome() 
+      
+# classify results using best shared taxonomy
+
+classified_best_shared_lrRNA <- midori_bestshared %>% 
+  getOutcome() %>% 
+  addFinalOutcome() 
+  
+# save results for later
+
+save(classified_best_hit_lrRNA , file = "results/taxassignment/classified_best_hit_lrRNA.R")
+save(classified_best_shared_lrRNA, file = "results/taxassignment/classified_best_shared_lrRNA.R")
+
+# remove things not in use
+
+rm(classified_best_shared_lrRNA, filtered_seqs_all,
+   classified_best_hit_lrRNA, midori_taxonomy, midori_bestshared,
+   blastlr, filtered_seqs, midori_blast, midori_besthit,
+   midori_checked, midori_checked_withTax, midori_mrca)
+```
+
+### lrRNA: compare "best hit" with "best shared ancestor"
+
+Here we want to compare the best-hit and best-shared approach in terms of individual outcomes for each blasted sequence at lower taxonomic levels. Specifically, we asked how many names were wrong (or had a conflict) using the best hit that get properly labeled unassigned when using the best-shared method.
+
+```{r lrRNA - comparing best hit with shared ancestor}
+load("results/taxassignment/classified_best_hit_lrRNA.R")
+load("results/taxassignment/classified_best_shared_lrRNA.R")
+load("results/filteredseqs/lrRNA_filtered_seqs_marine_taxonomy.R")
+load("temp-r-objects/midori_checked_lrRNA.R")
+
+# how many had identical similarity measures?
+# we first keep the first row - column best_check will tell if there were identical rows
+unique_lrRNA_all <- midori_checked %>% 
+  distinct(query_seqid, .keep_all = T)
+
+# now we subset only the marine sequences
+unique_lrRNA_marine <- unique_lrRNA_all %>% 
+  filter(query_seqid %in% filtered_seqs_marine_16s$fasta_names)
+
+# quicky summary tables to compare all vs marine and percentage of sequences with identical rows
+tabyl(unique_lrRNA_all$best_check)
+tabyl(unique_lrRNA_marine$best_check)
+
+# combine best hit(x) with best shared (y) outcomes
+compare_lrRNA <- classified_best_hit_lrRNA %>%
+  left_join(classified_best_shared_lrRNA, by = "query_seqid")
+
+# general outcomes - ignores percent identity
+species_outcomes <- compare_lrRNA %>%
+  select(result_species.x, result_species.y,outcome_species.x, outcome_species.y) %>%
+  filter(is.na(result_species.y) & !is.na(result_species.x))
+table(species_outcomes$outcome_species.x)
+spp_besthit_outcome <- table(species_outcomes$outcome_species.x)
+p_spp_wrong <- (spp_besthit_outcome[1]*100)/(spp_besthit_outcome[2] + spp_besthit_outcome[1])
+ 
+genus_outcomes <- compare_lrRNA %>%
+  select(result_genus.x, result_genus.y, outcome_genus.x, outcome_genus.y) %>%
+  filter(is.na(result_genus.y) & !is.na(result_genus.x))
+genus_besthit_outcome <- table(genus_outcomes$outcome_genus.x)
+p_genus_wrong <- (genus_besthit_outcome[1]*100)/(genus_besthit_outcome[2] + genus_besthit_outcome[1])
+ 
+family_outcomes <- compare_lrRNA %>%
+  select(result_family.x, result_family.y, outcome_family.x, outcome_family.y) %>%
+  filter(is.na(result_family.y) & !is.na(result_family.x))
+family_besthit_outcome <- table(family_outcomes$outcome_family.x)
+p_family_wrong <- (family_besthit_outcome[1]*100)/(family_besthit_outcome[2] + family_besthit_outcome[1])
+
+p_spp_wrong #94.5535 
+p_genus_wrong #75.01995 
+p_family_wrong #65.69038 
+
+# Species level BAD outcomes
+bad_species_matches <- compare_lrRNA %>%
+  filter(is.na(result_species.y) & !is.na(result_species.x) & outcome_species.x == 0) %>% # returned NA by best-shared and had an incorrect result from best-hit %>% 
+  mutate(is_98_percent = ifelse(percent_identity.x >= 98, "yes", "no"))
+
+# note that tabyl names the column percentage but is the frequency
+# this was checked manually
+tabyl(bad_species_matches$is_98_percent)
+  
+# remove things not in use
+rm(bad_species_matches, classified_best_hit_lrRNA, classified_best_shared_lrRNA, compare_lrRNA, family_outcomes, filtered_seqs_all_16s, filtered_seqs_marine_16s, genus_outcomes, midori_checked, species_outcomes, unique_lrRNA_all, unique_lrRNA_marine, family_besthit_outcome, genus_besthit_outcome, p_family_wrong, p_genus_wrong, p_spp_wrong, spp_besthit_outcome)
+```
+
+## MIDORI COI 
+
+### Classify outcomes using BLAST results
+
+### COI: filter BLAST results
+
+```{r COI test sequences - load data}
+# load midori COI taxonomy
+
+load("results/taxfiles/coi_unique_taxonomy.R")
+load("results/filteredseqs/coi_filtered_seqs_all_taxonomy.R")
+
+# load blast results and add taxonomy
+
+midori_blast <- vroom("data/blast-results/blast-results_COI-seqs_midori256.tsv",
+                         col_names = c("query_seqid", "result_seqid", "evalue", "bitscore",
+                         "length", "percent_coverage", "nident", "percent_identity"),
+                         delim = "\t")
+
+# Filter blast result by quality, remove blast to itself and keep only 30 rows
+
+midori_blast_filtered <- midori_blast %>%
+  filterBlastResults(., n_to_keep = 50,  min_cov = 95,
+                     min_length = 300, max_evalue = 0.01)
+
+# save midori_blast_filtered
+save(midori_blast_filtered, file = "temp-r-objects/midori_blast_filtered_COI.R")
+#load("temp-r-objects/midori_blast_filtered_COI.R")
+
+
+# Add columns to identify identical "best" matches
+midori_checked <- midori_blast_filtered %>%
+  group_by(query_seqid) %>% # first grouping if for the tagging function
+  group_map(~ tagIdenticalHits(.x), .keep = T) %>%
+  do.call("bind_rows", .)
+
+# save midori_checked since it takes so long to create
+save(midori_checked, file = "temp-r-objects/midori_checked_COI.R")
+
+# load save object
+#load("temp-r-objects/midori_checked_COI.R")
+
+# identify the ones we need to check manually
+View(midori_checked %>% filter(best_check == "to check") %>% distinct(query_seqid))
+View(midori_checked %>% filter(best_check == "to check") %>%
+       filter(percent_identity > 98) %>% distinct(query_seqid))
+
+# remove things not in use
+rm(midori_blast_filtered)
+```
+
+There are 31231/6243982 cases where the similarity measures are identical in at least 2 rows. Of these 15429 occur in "good" matches (matches with >98% percent identity). Double checking randomly some of the good matches, it seems that they are simply cases where there are different sequences belonging to the same species. But to make sure of the effect of this, we tested two methods to pick the final hit for each query sequence:
+- best hit
+- best shared
+
+### COI: pick final hit
+
+```{r COI - most common ancestor}
+# assign higher taxonomy to checked results
+midori_checked_withTax <- midori_checked %>% 
+  filter(query_seqid %in% filtered_seqs_all_coi$fasta_names) %>% 
+  full_join(data.frame(query_seqid = filtered_seqs_all_coi$fasta_names), by = c("query_seqid")) %>% 
+  addTaxToBlastResults(., midori_taxonomy = midori_taxonomy)
+
+#-----Common ancestor
+# summarize assignments using most recent common ancestor
+# (for queryids including rows with identical similarity measures)
+# this will only PART of the result and need to be combined with the rest
+midori_mrca <- midori_checked_withTax %>% 
+  filter(best_check == "to check") %>% 
+  getCommonAncestor_benchmarking(.)
+
+# get final dataset combining mrca results with best hits
+# now is full dataset with one (best or mrca) per queryid
+midori_bestshared <- midori_checked_withTax %>% 
+  filter(best_check == "is best" | is.na(best_check)) %>% 
+  distinct(query_seqid, .keep_all = T) %>% 
+  select(-evalue, -bitscore, -length, -nident, -sim_values, -tagged, -is_same) %>% 
+  bind_rows(midori_mrca) %>% 
+  select(-best_check)
+
+#------Best hit
+# summarize assignments using best hit
+midori_besthit <- midori_checked_withTax %>% 
+  distinct(query_seqid, .keep_all = T) %>% 
+  select(-evalue, -bitscore, -length, -nident,
+         -sim_values, -tagged, -is_same, -best_check) 
+
+# save final assignments
+save(midori_bestshared, file = "results/taxassignment/midori_bestshared_COI.R")
+save(midori_besthit, file = "results/taxassignment/midori_besthit_COI.R")
+```
+
+### COI: classify outcomes using BLAST results
+
+```{r COI  test sequences - classify results}
+
+# classify results using best hit
+
+classified_best_hit_coi <- midori_besthit %>%
+  getOutcome() %>% 
+  addFinalOutcome() 
+      
+# classify results using best shared taxonomy
+
+classified_best_shared_coi <- midori_bestshared %>% 
+  getOutcome() %>% 
+  addFinalOutcome() 
+  
+# save results for later
+
+save(classified_best_hit_coi , file = "results/taxassignment/classified_best_hit_COI.R")
+save(classified_best_shared_coi, file = "results/taxassignment/classified_best_shared_COI.R")
+
+# remove things not in use
+
+rm(classified_best_shared_coi, filtered_seqs_all,
+   classified_best_hit_coi, midori_taxonomy, midori_bestshared,
+   filtered_seqs, midori_blast, midori_besthit,
+   midori_checked, midori_checked_withTax, midori_mrca)
+```
+
+### COI: compare "best hit" with "best shared ancestor"
+
+This section should be checked only for filtered sequences, since in the full eukaryotes dataset there are sequences without binomial names.
+
+```{r COI - comparing best hit with shared ancestor}
+# load classified files
+load("results/taxassignment/classified_best_hit_COI.R")
+load("results/taxassignment/classified_best_shared_COI.R")
+# load filtered test sequences
+load("results/filteredseqs/coi_filtered_seqs_marine_taxonomy.R")
+# load checked file
+load("temp-r-objects/midori_checked_COI.R")
+
+# how many had identical similarity measures?
+unique_seqs_all <- midori_checked %>% 
+  distinct(query_seqid, .keep_all = T)
+
+unique_seqs_marine <- unique_seqs_all %>% 
+  filter(query_seqid %in% filtered_seqs_marine_coi$fasta_names)
+
+tabyl(unique_seqs_all$best_check)
+tabyl(unique_seqs_marine$best_check)
+
+# merge data for comparison
+compare_coi <- classified_best_hit_coi %>%
+  left_join(classified_best_shared_coi, by = "query_seqid") %>% 
+  filter(query_seqid %in% filtered_seqs_marine_coi$fasta_names)
+
+# species matches
+species_outcomes <- compare_coi %>%
+  select(result_species.x, result_species.y, outcome_species.x, outcome_species.y) %>%
+  filter(is.na(result_species.y) & !is.na(result_species.x))
+
+spp_besthit_outcome <- table(species_outcomes$outcome_species.x)
+p_spp_wrong <- (spp_besthit_outcome[1]*100)/(spp_besthit_outcome[2] + spp_besthit_outcome[1])
+  
+#spp_besthit_outcome[2] + spp_besthit_outcome[1]==nrow(species_outcomes)
+
+# genus
+genus_outcomes <- compare_coi %>%
+  select(result_genus.x, result_genus.y, outcome_genus.x, outcome_genus.y) %>%
+  filter(is.na(result_genus.y) & !is.na(result_genus.x))
+genus_besthit_outcome <- table(genus_outcomes$outcome_genus.x)
+genus_besthit_outcome[2] + genus_besthit_outcome[1]==nrow(genus_outcomes)
+p_genus_wrong <- (genus_besthit_outcome[1]*100)/(genus_besthit_outcome[2] + genus_besthit_outcome[1])
+
+
+# family
+family_outcomes <- compare_coi %>%
+  select(result_family.x, result_family.y, outcome_family.x, outcome_family.y) %>%
+  filter(is.na(result_family.y) & !is.na(result_family.x))
+family_besthit_outcome <- table(family_outcomes$outcome_family.x)
+family_besthit_outcome[2] + family_besthit_outcome[1]==nrow(family_outcomes)
+p_family_wrong <- (family_besthit_outcome[1]*100)/(family_besthit_outcome[2] + family_besthit_outcome[1])
+
+
+p_spp_wrong
+p_genus_wrong
+p_family_wrong
+
+# Species level BAD outcomes
+bad_species_matches <- compare_coi %>%
+  filter(is.na(result_species.y) & !is.na(result_species.x) & outcome_species.x == 0) %>% # returned NA by best-shared and had an incorrect result from best-hit %>% 
+  mutate(is_98_percent = ifelse(percent_identity.x >= 98, "yes", "no"))
+
+# note that tabyl names the column percentage but is the frequency
+# this was checked manually
+tabyl(bad_species_matches$is_98_percent)
+
+  
+# remove things not in use
+rm(bad_species_matches, classified_best_hit_coi, classified_best_shared_coi, compare_coi, family_outcomes, filtered_seqs_all_coi, filtered_seqs_marine_coi, genus_outcomes, midori_checked, species_outcomes, unique_seqs_all, unique_seqs_marine, family_besthit_outcome, genus_besthit_outcome, p_family_wrong, p_genus_wrong, p_spp_wrong, spp_besthit_outcome, addFinalOutcome, addTaxToBlastResults, assign_unique, assign_unique_ancestor_double,assign_unique_conservative, filterBlastResults, getCommonAncestor_benchmarking, getOutcome, tagIdenticalHits)
+```
+

@@ -1,0 +1,400 @@
+---
+title: "R CODE 02: Subset test sequences"
+author: "Paula Pappalardo"
+date: "`r format(Sys.time(), '%d %B, %Y')`"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+# Setup
+
+
+```{r markdown setup}
+library(knitr)
+
+# tidy options
+
+knitr::opts_chunk$set(echo = T, eval= F, warning = F, message = F, comment = "",
+                      tidy.opts = list(width.cutoff = 55), tidy = TRUE)
+```
+
+
+```{r setup, echo = T, warning = F, message = F, comment = ""}
+
+knitr::opts_chunk$set(echo = T, warning = F, message = F, comment = "")
+
+# load libraries
+library(tidyverse)
+library(seqinr)
+
+# source functions and things we need
+source("01b_Reference-databases_Functions.R")
+source("02b_Subset-test-sequences_Functions.R")
+
+
+```
+
+# Overview
+
+This document has code for subsetting the test sequences for the analysis of marine phyla. We used the list of main terrestrial groups provided in the __target_list__ file in the MIDORI2 website (https://reference-midori.info/download.php#, section TargetTaxaExtractionemovalPerlPrograms_NEW, downloaded on April 15, 2022) to filter out taxa with mostly terrestrial organisms. Specifically, the taxa on that script flagged to remove were Arachnida, Aves, Chilopoda, Collembola, Diplopoda, Insecta, Lepidosauria, Crocodylia, Testudines, Bryopsida, Magnolipsida, Amphibia, Onychophora, and Mammalia. However, we did not filter all mammals, but further optimized the filter to keep marine mammals. There are two mammal families without order information (Tenrecidae, Chrysochloridae). I checked them out looking information online, they are not marine mammals so they were filtered out.
+
+__NOTE:__ There was a very low amount of sequences that had a higher number of ambiguities (percent ambiguities between 3 and 10%), so we filtered out sequences with more than 3% percent ambiguities for the final run to be more conservative and because we do not loose much data.
+
+# Subset sequences
+
+For each marker, we first filter the "midori taxonomy" file to keep only the sequences in the longest databases, and then sequentially apply our set of filters to select the test sequences:
+
+1) remove sequences with different spelling in midori unique
+2) remove sequences without phylum information
+3) remove terrestrial taxa
+4) remove kingdom other than Animalia
+4) remove hybrids
+5) remove sequences without information to species level
+6) remove sequences with ambiguities higher than 3%
+7) remove sequences with sequence length under 300 bp
+8) remove phyla that were represented by less than 10 sequences
+
+Note that we found a very small number of sequence names from the longest databases that have slightly differences in spelling comparing with their representatives in the unique databases. Since many of our customized functions use string manipulation for data analysis and filters, we filtered these "different spell"sequences out to be consistent (n = 50 for lrRNA and n = 77 for COI). They belonged to different phyla, and many were hybrids that would have been filtered out anyway.
+
+## lrRNA
+
+There are 102,214 sequences in midori longest for lrRNA, but 50 have a different spelling in midori unique and are filtered out in the first step when adding the higher taxonomy.
+
+```{r midori longest 16S - load data}
+# load fasta file for longest lrRNA
+
+midori <- read.fasta(file = "data/midori/MIDORI2_LONGEST_NUC_GB256_lrRNA_BLAST.fasta",
+                     seqtype = "AA", as.string = TRUE, set.attributes = FALSE)
+
+# how many longest sequences to start 
+length(names(midori)) #102214
+ 
+# load taxonomy saved for midori unique 16 S
+
+load("results/taxfiles/lrRNA_unique_taxonomy.R")
+
+# Apply filters to get test sequences for all eukaryotes
+
+filtered_seqs_all_16s <- midori_taxonomy %>%
+  filter(fasta_names %in% names(midori)) %>% # 102,164
+  filter(phylum != "phylum") #101908
+
+# Apply filters to get test sequences for marine organisms
+
+filtered_seqs_marine_16s <- midori_taxonomy %>%
+  filter(fasta_names %in% names(midori)) %>% # 102,164
+  filter(phylum != "phylum") %>% # 101,908
+  filterOutTerrestrial() %>% # 48,541
+  filter(kingdom == "Animalia") %>% # 39,557
+  filter(hybrids == "no") %>% # 39,456
+  filter(!is.na(species)) %>% # 39,452
+  filter(p_ambig <= 3) %>% # 39,282
+  filter(seq_len >= 300) %>% # 38,238
+  add_count(phylum) %>% 
+  filter(n >= 10) # 38,209
+
+# check we filtered the right mammals
+#View(filtered_seqs %>% filter(class == "Mammalia") %>% distinct(order) %>% arrange(order))
+
+save(filtered_seqs_all_16s, file = "results/filteredseqs/lrRNA_filtered_seqs_all_taxonomy.R")
+save(filtered_seqs_marine_16s, file = "results/filteredseqs/lrRNA_filtered_seqs_marine_taxonomy.R")
+
+# create a full summary table for all taxonomic levels
+
+taxtable_lrRNA <- getTaxTable(database_tax = filtered_seqs_marine_16s,
+                              database_name = "lrRNA-longest-to-test")
+
+# save taxtable
+write.csv(taxtable_lrRNA ,"results/taxfiles/taxtable_lrRNA_filtered-seqs.csv", row.names = F)
+```
+
+Inspect test sequences, check the distribution of sequence length, and the number of ambiguities
+
+```{r midori longest 16S - inspect test sequences}
+# # all sequences in midori unique
+# hist(midori_taxonomy$seq_len, xlab = "Sequence length", main = "Distribution of sequences length - 16S")
+# hist(midori_taxonomy$p_ambig, xlab = "Percent of ambiguities", main = "Distribution of percent of ambiguities - 16S")
+# summary(midori_taxonomy$p_ambig)
+# 
+# # sequences in marine test dataset
+# hist(filtered_seqs_marine_16s$seq_len, xlab = "Sequence length", main = "Distribution of sequences length - COI", breaks = 50)
+# hist(filtered_seqs_marine_16s$p_ambig, xlab = "Percent of ambiguities", main = "Distribution of percent of ambiguities - COI")
+# summary(filtered_seqs_marine_16s$p_ambig)
+
+# remove things not in use
+rm(filtered_seqs_all_16s, filtered_seqs_marine_16s, taxtable_lrRNA)
+```
+
+```{r lrRNA - filtering steps and n seqs}
+all_lrRNA_spelling <- midori_taxonomy %>%
+  filter(fasta_names %in% names(midori))  # 102,164
+
+all_lrRNA_badphylum <- all_lrRNA_spelling %>% 
+  filter(phylum != "phylum")  #101908
+
+marine_16s_terrestrial <- midori_taxonomy %>%
+  filter(fasta_names %in% names(midori)) %>% # 102,164
+  filter(phylum != "phylum") %>% # 101,908
+  filterOutTerrestrial()  # 48,541
+
+marine_16s_animals <- marine_16s_terrestrial %>% 
+  filter(kingdom == "Animalia")  # 39,557
+
+marine_16s_hybrids <- marine_16s_animals %>% 
+  filter(hybrids == "no") # 39,456
+ 
+marine_16s_withbinom <- marine_16s_hybrids %>% 
+  filter(!is.na(species)) # 39,452
+
+marine_16s_lowambig <- marine_16s_withbinom %>% 
+  filter(p_ambig <= 3) # 39,282
+  
+marine_16s_goodlength <- marine_16s_lowambig %>% 
+  filter(seq_len >= 300) # 38,238
+  
+marine_16s_goodns <- marine_16s_goodlength %>%   
+  add_count(phylum) %>% 
+  filter(n >= 10) # 38,209  
+  
+lrRNA_df <- data.frame(tax_group = c(rep("All eukaryotes", 3), rep("Marine metazoan phyla", 7)),
+                       marker = c(rep("lrRNA", 10)),
+                       filtering_steps = c("MIDORI_LONGEST_NUC_GB256_lrRNA_BLAST",
+                                           "Sequences with different spelling in midori unique",
+                                           "Sequences without phylum information",
+                                           "Primarily terrestrial taxa",
+                                           "Kingdoms other than Animalia", 
+                                           "Hybrids",
+                                           "Sequences without species-level information",
+                                           "Sequences with more than 3% ambiguities",
+                                           "Sequences with less than 300 bp",
+                                           "Phylum with less than 10 sequences"),
+                       sequences_remaining = c(length(names(midori)),
+                                               nrow(all_lrRNA_spelling),
+                                               nrow(all_lrRNA_badphylum),
+                                               nrow(marine_16s_terrestrial),
+                                               nrow(marine_16s_animals),
+                                               nrow(marine_16s_hybrids),
+                                               nrow(marine_16s_withbinom),
+                                               nrow(marine_16s_lowambig),
+                                               nrow(marine_16s_goodlength),
+                                               nrow(marine_16s_goodns)),
+                       sequences_removed = c(0,
+                                             abs(nrow(all_lrRNA_spelling) - length(names(midori))),
+                                             abs(nrow(all_lrRNA_badphylum) - nrow(all_lrRNA_spelling)),
+                                             abs(nrow(marine_16s_terrestrial) - nrow(all_lrRNA_badphylum)),
+                                             abs(nrow(marine_16s_animals) - nrow(marine_16s_terrestrial)),
+                                             abs(nrow(marine_16s_hybrids) - nrow(marine_16s_animals)),
+                                             abs(nrow(marine_16s_withbinom) - nrow(marine_16s_hybrids)),
+                                             abs(nrow(marine_16s_lowambig) - nrow(marine_16s_withbinom)),
+                                             abs(nrow(marine_16s_goodlength) - nrow(marine_16s_lowambig)),
+                                             abs(nrow(marine_16s_goodns) - nrow(marine_16s_goodlength))))
+                       
+# remove things not in use                                        
+rm(midori_taxonomy)
+rm(list = ls()[startsWith(ls(), "all_lrRNA_")])
+rm(list = ls()[startsWith(ls(), "marine_16s_")])
+
+# Optional: Verify that the objects have been removed
+# ls()
+```
+
+## COI
+
+```{r midori longest COI - load data}
+# load fasta file with "longest" COI database
+
+midori <- read.fasta(file = "data/midori/MIDORI2_LONGEST_NUC_GB256_CO1_BLAST.fasta",
+                     seqtype = "AA", as.string = TRUE, set.attributes = FALSE)
+
+# how many COI longest sequences to start
+length(names(midori)) #215435
+
+# load taxonomy saved for midori unique COI
+
+load("results/taxfiles/coi_unique_taxonomy.R")
+
+# Apply filters to get test sequences for all eukaryotes
+
+filtered_seqs_all_coi <- midori_taxonomy %>%
+  filter(fasta_names %in% names(midori)) %>% # 215358
+  filter(phylum != "phylum") #214525
+
+# Apply filters to get test sequences
+
+filtered_seqs_marine_coi <- midori_taxonomy %>%
+  filter(fasta_names %in% names(midori)) %>%  # 215,358
+  filter(phylum != "phylum") %>% # 214,525
+  filterOutTerrestrial() %>% # 61,908
+  filter(kingdom == "Animalia") %>% # 56,396
+  filter(hybrids == "no") %>% # 56,232
+  filter(!is.na(species)) %>% # 56,214
+  filter(p_ambig <= 3) %>% # 56,078
+  filter(seq_len >= 300) %>% # 55,863
+  add_count(phylum) %>% 
+  filter(n >= 10) # 55,845
+
+# check we filtered the right mammals - All GOOD!
+#View(filtered_seqs %>% filter(class == "Mammalia") %>% distinct(order) %>% arrange(order))
+
+
+save(filtered_seqs_all_coi, file = "results/filteredseqs/coi_filtered_seqs_all_taxonomy.R")
+save(filtered_seqs_marine_coi, file = "results/filteredseqs/coi_filtered_seqs_marine_taxonomy.R")
+
+# create a full summary table for all taxonomic levels
+
+taxtable_coi <- getTaxTable(database_tax = filtered_seqs_marine_coi, database_name = "coi-longest-to-test")
+
+# save taxtable
+write.csv(taxtable_coi ,"results/taxfiles/taxtable_coi_filtered-seqs.csv", row.names = F)
+```
+
+Inspect test sequences, check the distribution of sequence length, and the number of ambiguities
+
+```{r midori longest COI - inspect test sequences}
+# # all sequences in midori unique
+# hist(midori_taxonomy$seq_len, xlab = "Sequence length", main = "Distribution of sequences length - COI", breaks = 50)
+# hist(midori_taxonomy$p_ambig, xlab = "Percent of ambiguities", main = "Distribution of percent of ambiguities - COI")
+# summary(midori_taxonomy$p_ambig)
+# 
+# # sequences in marine test dataset
+# hist(filtered_seqs_marine_coi$seq_len, xlab = "Sequence length", main = "Distribution of sequences length - COI", breaks = 50)
+# hist(filtered_seqs_marine_coi$p_ambig, xlab = "Percent of ambiguities", main = "Distribution of percent of ambiguities - COI")
+# summary(filtered_seqs_marine_coi$p_ambig)
+
+# remove things not in use
+rm(filtered_seqs_all_coi, filtered_seqs_marine_coi, taxtable_coi)
+```
+
+
+```{r COI - filtering steps and n seqs}
+all_coi_spelling <- midori_taxonomy %>%
+  filter(fasta_names %in% names(midori))  
+
+all_coi_badphylum <- all_coi_spelling %>% 
+  filter(phylum != "phylum") 
+
+marine_coi_terrestrial <- midori_taxonomy %>%
+  filter(fasta_names %in% names(midori)) %>% 
+  filter(phylum != "phylum") %>% 
+  filterOutTerrestrial()  
+
+marine_coi_animals <- marine_coi_terrestrial %>% 
+  filter(kingdom == "Animalia")  
+
+marine_coi_hybrids <- marine_coi_animals %>% 
+  filter(hybrids == "no")
+ 
+marine_coi_withbinom <- marine_coi_hybrids %>% 
+  filter(!is.na(species)) 
+
+marine_coi_lowambig <- marine_coi_withbinom %>% 
+  filter(p_ambig <= 3) 
+  
+marine_coi_goodlength <- marine_coi_lowambig %>% 
+  filter(seq_len >= 300) 
+  
+marine_coi_goodns <- marine_coi_goodlength %>%   
+  add_count(phylum) %>% 
+  filter(n >= 10) 
+  
+coi_df <- data.frame(tax_group = c(rep("All eukaryotes", 3), rep("Marine metazoan phyla", 7)),
+                       marker = c(rep("COI", 10)),
+                       filtering_steps = c("MIDORI_LONGEST_NUC_GB256_CO1_BLAST",
+                                           "Sequences with different spelling in midori unique",
+                                           "Sequences without phylum information",
+                                           "Primarily terrestrial taxa",
+                                           "Kingdoms other than Animalia", 
+                                           "Hybrids",
+                                           "Sequences without species-level information",
+                                           "Sequences with more than 3% ambiguities",
+                                           "Sequences with less than 300 bp",
+                                           "Phylum with less than 10 sequences"),
+                       sequences_remaining = c(length(names(midori)),
+                                               nrow(all_coi_spelling),
+                                               nrow(all_coi_badphylum),
+                                               nrow(marine_coi_terrestrial),
+                                               nrow(marine_coi_animals),
+                                               nrow(marine_coi_hybrids),
+                                               nrow(marine_coi_withbinom),
+                                               nrow(marine_coi_lowambig),
+                                               nrow(marine_coi_goodlength),
+                                               nrow(marine_coi_goodns)),
+                       sequences_removed = c(0,
+                                             abs(nrow(all_coi_spelling) - length(names(midori))),
+                                             abs(nrow(all_coi_badphylum) - nrow(all_coi_spelling)),
+                                             abs(nrow(marine_coi_terrestrial) - nrow(all_coi_badphylum)),
+                                             abs(nrow(marine_coi_animals) - nrow(marine_coi_terrestrial)),
+                                             abs(nrow(marine_coi_hybrids) - nrow(marine_coi_animals)),
+                                             abs(nrow(marine_coi_withbinom) - nrow(marine_coi_hybrids)),
+                                             abs(nrow(marine_coi_lowambig) - nrow(marine_coi_withbinom)),
+                                             abs(nrow(marine_coi_goodlength) - nrow(marine_coi_lowambig)),
+                                             abs(nrow(marine_coi_goodns) - nrow(marine_coi_goodlength))))
+                       
+                                               
+                                               
+# combine tables and save for supplement
+test_sequences_steps <- lrRNA_df %>% bind_rows(coi_df) %>% 
+  relocate(marker, .before = tax_group)
+save(test_sequences_steps, file = "temp-r-objects/test_sequences_steps.R")
+
+# remove things not in use                                        
+rm(midori_taxonomy, midori, lrRNA_df, test_sequences_steps)
+rm(list = ls()[startsWith(ls(), "all_coi_")])
+rm(list = ls()[startsWith(ls(), "marine_coi_")])
+
+```
+
+
+# Save fasta file
+
+Save fasta file for COI and 16S test sequences:
+
+```{r midori longest COI - fasta file}
+# load marine filtered seqs
+load("results/filteredseqs/coi_filtered_seqs_marine_taxonomy.R")
+
+# load fasta file with "longest" COI database
+
+midori <- read.fasta(file = "data/midori/MIDORI2_LONGEST_NUC_GB256_CO1_BLAST.fasta",
+                     seqtype = "AA", as.string = TRUE, set.attributes = FALSE)
+
+
+# subset FASTA file to keep only filtered sequences
+
+midori_fasta <- midori[names(midori) %in% filtered_seqs_marine_coi$fasta_name]
+
+# write new FASTA with clean names
+
+write.fasta(names = names(midori_fasta),
+            sequences = midori_fasta,
+            file.out = "results/filteredseqs/midori_test_sequences_COI.fasta")
+
+rm(midori, midori_fasta,filtered_seqs_marine_coi )
+```
+
+
+```{r midori longest 16S - fasta file}
+load("results/filteredseqs/lrRNA_filtered_seqs_marine_taxonomy.R")
+
+# load fasta file for longest lrRNA
+
+midori <- read.fasta(file = "data/midori/MIDORI2_LONGEST_NUC_GB256_lrRNA_BLAST.fasta",
+                     seqtype = "AA", as.string = TRUE, set.attributes = FALSE)
+
+
+# subset FASTA file to keep only filtered sequences
+
+midori_fasta <- midori[names(midori) %in% filtered_seqs_marine_16s$fasta_name]
+
+# write new FASTA with clean names
+
+write.fasta(names = names(midori_fasta),
+            sequences = midori_fasta,
+            file.out = "results/filteredseqs/midori_test_sequences_16S.fasta")
+
+# remove things not in use
+rm(midori, midori_fasta, filtered_seqs_marine_16s)
+
+rm(nonmarine_taxa, not_a_genus, not_species, problematics, addSequenceInfo, assignKingdom, cleanMidoriGenusName, cleanMidoriSpeciesName, countAmbiguities, filterOutTerrestrial, getTaxTable, parseMidoriFastaNames)
+```
